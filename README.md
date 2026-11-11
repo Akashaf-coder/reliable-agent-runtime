@@ -3,7 +3,7 @@
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、上下文管理、状态恢复与可观测性。
 
 > **状态：M1 / T1–T2 已完成（2026-11-11）**
-> 领域层（消息、工具、状态机、事件、错误、上下文）已就位并有 167 个测试；
+> 领域层（消息、工具、状态机、事件、错误、上下文）与会话守卫已就位并有 180 个测试；
 > Agent Loop、Provider 与真实工具尚未开始。
 > 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一批是 T3（Provider 契约）与 T5（工具注册）。
 
@@ -17,6 +17,7 @@
 | [docs/adr/0001](docs/adr/0001-core-boundaries.md) | 分层、Protocol 归属、`ToolContext` / `PolicyContext` |
 | [docs/adr/0002](docs/adr/0002-persistence-and-resume.md) | 状态机、`commit` 事务语义、副作用恢复 |
 | [docs/adr/0003](docs/adr/0003-provider-and-validation.md) | Provider 选型、Pydantic 单一来源、流式延后、token 估算 |
+| [docs/adr/0004](docs/adr/0004-conversation-concurrency.md) | 会话并发模型：一会话一活跃 run、租约键、fencing |
 | [AGENTS.md](AGENTS.md) | 在本书库工作的 Agent 规则 |
 
 ## 设计要点

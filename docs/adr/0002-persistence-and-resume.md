@@ -5,6 +5,7 @@
 - 决策者：项目维护者
 - 关联工单：T2（状态枚举）、T4（终止原因）、M2（审批）、M4（commit / claim / resume）
 - 关联章节：规范 §6.2、§6.4、§6.7、§7.2、§10
+- 部分取代：**§5 的租约键与 TTL 已被 [ADR-0004](./0004-conversation-concurrency.md) 取代**（键由 `run_id` 改为 `conversation_id`，TTL 300s，并增加事务内 fencing）。本文保留原决议以记录演化过程。
 
 ## 背景
 
@@ -83,6 +84,12 @@ COMPLETED | FAILED | CANCELLED -> (终态，不可重新进入 RUNNING)
 - M4：审批记录落 SQLite，`Approval` 绑定 `run_id + tool_call_id + args_digest + scope`；参数摘要变化则批准失效。
 
 ### 5. 恢复归属：原地 resume（方案 A）+ run lease 心跳
+
+> ⚠️ **本节已部分取代**：租约的键、TTL 与校验时机改由
+> [ADR-0004](./0004-conversation-concurrency.md) §3–§5 规定——
+> 键为 `conversation_id`（lineage root）而非 `run_id`，TTL 300s 且需续租，
+> 并在每次 `commit()` 的事务内做 fencing（失去租约即拒写）。
+> 下文保留原始决议，仅"原地 resume"这一结论继续有效。
 
 - `run_lease(run_id, holder_id, heartbeat_at)` 表；持锁方定期心跳。
 - 恢复条件：状态为 `RUNNING` 或 `WAITING_APPROVAL`，且 lease 心跳超过 `lease_ttl`（默认 30s）未更新。

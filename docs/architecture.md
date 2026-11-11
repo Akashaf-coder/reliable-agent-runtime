@@ -94,7 +94,19 @@ RUNNING ──resume──▶ RUNNING     # 崩溃后的原地重入，仅此一
 - `WAITING_APPROVAL` **不能**直接完成，必须先 `resolve_approval()`（测试已固化）。
 - 恢复不是"终态重入"：崩溃时状态仍是 `RUNNING`、进程已消失，因此是 `RUNNING → RUNNING`。
 
-### 3.2 工具调用（M4 落库，规范 §10.2）
+### 3.2 会话并发（ADR-0004）
+
+```text
+conversation（lineage root）同一时刻只有一个活跃 run
+  ├─ 第二个 run() ─────────────────▶ ConversationBusyError（fail-closed，不排队）
+  ├─ 用户追加输入 ─────────────────▶ M2：steer 注入当前 run，不新开 run
+  └─ 需要并行 ─────────────────────▶ 新 conversation（M5 可用 parent_conversation_id 分支）
+```
+
+租约键是 `conversation_id` 而不是 `run_id`：压缩/重置会把物理 transcript 轮换成新的
+session id，但逻辑会话不变，否则压缩一次就丢锁。
+
+### 3.3 工具调用（M4 落库，规范 §10.2）
 
 ```text
 PROPOSED ──▶ APPROVAL_PENDING ──▶ APPROVED ──▶ CLAIMED ──▶ RUNNING ──┬──▶ SUCCEEDED
@@ -108,6 +120,10 @@ PROPOSED ──▶ APPROVAL_PENDING ──▶ APPROVED ──▶ CLAIMED ──�
 ## 4. 持久化边界
 
 M1–M3 用内存实现，M4 切 SQLite；两者的接口在 domain 就已经固定为 `commit()`（ADR-0002 §1）。
+
+并发由 `ConversationGuard`（ADR-0004）守护：同一会话同一时刻只有一个活跃 run，
+第二个请求 fail-closed 抛 `ConversationBusyError`；M4 起租约落库，并在每次 `commit()`
+的事务内做 fencing——失去租约的写者再也不能写入。
 
 ```text
 M1–M3    ConversationState（内存）  +  EventSink（内存列表）
@@ -124,7 +140,7 @@ M4 表设计草案（仅供评审，正式版随 M4 工单定稿）：
 | `event` | `id`, `run_id`, `step`, `type`, `timestamp`, `payload` | 可重放的事件流 |
 | `tool_call` | `call_id`(PK), `run_id`, `tool_name`, `args_digest`, `state`, `attempts` | 去重与恢复 |
 | `approval` | `approval_id`, `run_id`, `tool_call_id`, `args_digest`, `scope` | 审批绑定 |
-| `run_lease` | `run_id`, `holder_id`, `heartbeat_at` | 防并发恢复抢占 |
+| `conversation_turn_lease` | `conversation_id`(PK), `holder`, `acquired_at`, `expires_at` | 一会话一活跃 run，含 fencing（ADR-0004） |
 | `compaction` | `run_id`, `manifest`, `created_at` | M3 压缩记录 |
 
 ---
@@ -232,7 +248,7 @@ M2 起每个里程碑开工前，先按 §18 模板把范围展开成工单，�
 | 4 | `ArtifactStore` 只有协议没有实现 | M3 裁剪后无处可取回原文 | 归入 M3 第一个工单 |
 | 5 | `docs/security.md`、`docs/benchmarks.md`、`CHANGELOG.md` | §12 目录要求，M6 发布依赖 | 随 M2（安全）与 T8（benchmark）补，不单独排期 |
 | 6 | `application/services.py`（装配层）只在 T8 隐含 | 依赖注入的组装点没有明确归属 | T8 显式包含，避免 CLI 里直接 new |
-| 7 | 同一会话能否并发多个 run（§6.4 只有一个 `run_id`） | 未定义；M4 的 lease 只覆盖同 run 抢占 | M4 开工前用 ADR 明确：**一条会话同时只有一个活跃 run** |
+| 7 | ~~同一会话能否并发多个 run~~ | **已关闭**：ADR-0004 定为一会话一活跃 run，第二请求 fail-closed | `ConversationGuard` 已实现（M1 内存版），M4 换 SQLite 租约 |
 | 8 | Security regression / failure injection 测试目录未建 | §14.1 要求，M2/M4 才用到 | 开工时创建，不提前建空目录 |
 
 ## 7. 里程碑时间估算

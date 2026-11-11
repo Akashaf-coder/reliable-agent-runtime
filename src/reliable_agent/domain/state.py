@@ -93,6 +93,24 @@ class RunNotActiveError(DomainError):
         super().__init__(f"运行处于 {status}，不能执行 {operation}")
 
 
+class ConversationBusyError(DomainError):
+    """同一会话已有活跃 run（ADR-0004 §2：fail-closed，不排队）。"""
+
+    def __init__(self, conversation_id: str, holder: str) -> None:
+        self.conversation_id = conversation_id
+        self.holder = holder
+        super().__init__(f"会话 {conversation_id!r} 已有活跃 run（holder={holder}）")
+
+
+class LeaseLostError(DomainError):
+    """调用方不再持有会话租约，禁止继续写入（ADR-0004 §4 的 fencing 失败）。"""
+
+    def __init__(self, conversation_id: str, holder: str) -> None:
+        self.conversation_id = conversation_id
+        self.holder = holder
+        super().__init__(f"会话 {conversation_id!r} 的租约已不属于 {holder}，拒绝写入")
+
+
 @dataclass(frozen=True, slots=True)
 class RunLimits:
     """单次运行的硬限制（规范 §6.2）。

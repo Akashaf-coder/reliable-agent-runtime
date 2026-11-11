@@ -22,6 +22,7 @@
 | D7 | 审批时序 | M2 审批为**进程内挂起**；可持久化审批与跨进程恢复归 M4 | ADR-0002 |
 | D8 | 流式 | M1–M2 不实现 `stream()`；接口保留但显式 `NotImplementedError` | ADR-0003 |
 | D9 | token 估算 | 启发式估算器（`heuristic-v1`）为默认实现，可替换；M1–M3 不引入 tiktoken | ADR-0003 |
+| D10 | 会话并发 | 一个会话同时只有一个活跃 run，第二请求 fail-closed；租约键为 `conversation_id`，M4 事务内 fencing | ADR-0004 |
 
 ## 2. 范围承诺
 
@@ -67,7 +68,7 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | T1 | 仓库脚手架与 CI | 工具链、目录、lockfile、`AGENTS.md`、CI | 验收第 5 条 | ✅ 2026-11-11 |
 | T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 | ✅ 2026-11-11 |
 | T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ⬜ 下一个 |
-| T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消 | 验收第 2、3 条 | ⬜ |
+| T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消、会话互斥 | 验收第 2、3 条 | ⬜ |
 | T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ⬜ |
 | T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ |
 | T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ⬜ |
@@ -182,6 +183,7 @@ $ uv run pytest -q               167 passed in 0.19s
 
 - **目标**：一次性证明"模型—工具—模型—完成"闭环的状态可解释。
 - **允许修改**：`src/reliable_agent/application/agent_loop.py`、`src/reliable_agent/domain/state.py`、`tests/unit/test_agent_loop.py`、`tests/e2e/test_fake_loop.py`
+- **前置**：`application/conversation_guard.py` 已实现（ADR-0004），T4 只需注入并断言行为
 - **验收**
   - [ ] 每条 assistant 工具调用对应且仅对应一条同 `tool_call_id` 的工具结果（不变量测试）
   - [ ] 终止原因可区分：`final_answer` / `max_steps` / `max_tool_calls` / `deadline` / `cancelled` / `failed`
@@ -189,6 +191,8 @@ $ uv run pytest -q               167 passed in 0.19s
   - [ ] `asyncio.CancelledError` 传播到 Provider 与工具执行，状态落 `CANCELLED`
   - [ ] 终态后调用 `run()` 被拒绝（不变量 §14.2-2）
   - [ ] 单条工具失败不中断循环，转为结构化结果交回模型
+  - [ ] 同一会话第二个 `run()` 抛 `ConversationBusyError`；run 结束后租约释放（ADR-0004）
+  - [ ] 不同会话可并行运行，互不阻塞
 - **必须运行**：`pytest tests/unit/test_agent_loop.py tests/e2e/test_fake_loop.py`
 
 #### T5 ToolRegistry + `read_file` / `search_text`
@@ -278,7 +282,9 @@ $ uv run pytest -q               167 passed in 0.19s
 
 ### 4.3 M4 状态恢复与可观测性
 
-- `commit()` 事务、tool claim 去重、run lease 心跳、resume 算法（ADR-0002）、结构化 tracing 与脱敏。
+- `commit()` 事务、tool claim 去重、`conversation_turn_lease` 落库（ADR-0004）、
+  resume 算法（ADR-0002）、结构化 tracing 与脱敏。
+- 租约在 `commit()` 事务内 fencing：失去租约即抛 `LeaseLostError` 并拒写。
 - 退出条件：规范 §13 M4 的崩溃点全覆盖，且"结果未知的副作用不自动重放"有故障注入测试。
 
 ### 4.4 M5 / M6（stretch）
@@ -301,7 +307,8 @@ $ uv run pytest -q               167 passed in 0.19s
 ## 6. 进度与下一步
 
 当前进度：**T1、T2 完成（2026-11-11）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-领域层 11 个模块与 167 个测试已就位，业务编排尚未开始。
+领域层 11 个模块、会话守卫与 180 个测试已就位，业务编排尚未开始。
+ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
 2. ~~执行 T1，产出可运行的脚手架与 CI~~ → 已完成，证据见 §3.3。

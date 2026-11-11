@@ -30,3 +30,19 @@ class ArtifactStore(Protocol):
     async def put(self, payload: bytes, *, media_type: str = "text/plain") -> str: ...
 
     async def get(self, ref: str) -> bytes: ...
+
+
+@runtime_checkable
+class ConversationGuard(Protocol):
+    """会话级互斥（ADR-0004）。
+
+    约束只有一条：同一 `conversation_id` 在同一时刻只能有一个 holder。拿不到就抛
+    `ConversationBusyError`，不排队、不静默降级。M1–M3 用内存实现，M4 换成 SQLite
+    租约，调用方无感知。
+    """
+
+    async def acquire(self, conversation_id: str, holder: str) -> None: ...
+
+    def assert_held(self, conversation_id: str, holder: str) -> None: ...
+
+    async def release(self, conversation_id: str, holder: str) -> None: ...
