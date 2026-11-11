@@ -1,0 +1,83 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "reliable-agent"
+version = "0.1.0"
+description = "A lightweight, reliable, extensible agent runtime built from scratch."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28",
+    "pydantic>=2.9",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.11",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.7",
+]
+
+[tool.uv]
+# 解释器版本由 .python-version 固定；始终优先使用 uv 受管 Python，避免误用系统解释器。
+python-preference = "managed"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+# docs/ 是工程规范与 ADR 的原文（中文），其中的示例代码不参与格式化与 lint，
+# 避免文档被工具改写成与上游 SSOT 不一致的形态。
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle
+    "F",    # pyflakes
+    "W",    # pycodestyle warnings
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "SIM",  # simplify
+    "RUF",  # ruff-specific
+    "ASYNC",# async 反模式
+]
+ignore = [
+    "B008",  # 允许在默认值中调用（例如 dataclass field factory 之外的小工具）
+    "RUF001",  # 中文标点是全角，不视为"有歧义的 Unicode"
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["reliable_agent"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+strict = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+disallow_any_unimported = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+# 测试允许使用未标注的 fixture，但其余规则与源码一致。
+disallow_untyped_decorators = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
+markers = [
+    "integration: 依赖真实文件系统、子进程或 SQLite 的测试",
+    "network: 需要真实网络的测试（默认不进入 CI）",
+]
