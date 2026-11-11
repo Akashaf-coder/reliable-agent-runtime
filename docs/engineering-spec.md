@@ -1,0 +1,1137 @@
+# Reliable Agent Runtime 工程规范
+
+> 用途：作为产品需求、技术设计、Coding Agent 工作约定和里程碑验收的单一事实来源（SSOT）。  
+> 状态：Draft v0.1  
+> 适用对象：项目维护者、贡献者、AI Coding Agent  
+> 实现语言：Python  
+> 更新规则：接口、范围或关键技术决策发生变化时，先更新本文或新增 ADR，再修改实现。
+
+---
+
+## 1. 项目背景
+
+项目维护者已完成 Hello-Agents，希望进一步从零实现一个轻量、可靠、可扩展的 Agent Runtime，以真正理解 Agent Loop、工具执行、上下文管理、状态恢复和可观测性。
+
+本项目：
+
+- 以 NousResearch Hermes Agent 的公开代码作为可阅读的实现参考；
+- 以 Claude Code 官方公开资料中体现的可靠性、权限控制和编码闭环思想作为设计参考；
+- 不声称复刻任何未公开实现；
+- 不把社区逆向分析或推测当成已验证事实；
+- 不依赖 LangGraph 等 Agent 核心编排框架；
+- 允许使用通用基础库，并由 AI Coding Agent 协助实现、测试和审查。
+
+参考项目只提供启发。本规范中定义的接口与行为才是本项目的契约。
+
+## 2. 项目目标与非目标
+
+### 2.1 目标
+
+1. 实现可运行、可测试的模型—工具循环。
+2. 将模型接入、循环控制、工具、上下文、策略、持久化和追踪解耦。
+3. 对工具参数、超时、取消、权限、错误和结果大小进行显式治理。
+4. 支持长任务中的上下文预算、裁剪与结构化压缩。
+5. 支持 checkpoint/resume，并定义有副作用工具的恢复语义。
+6. 构建“探索—修改—验证—总结”的 Coding Agent 闭环。
+7. 用可复现测试和 benchmark 衡量迭代效果。
+8. 形成适合学习、展示和继续扩展的开源工程。
+
+### 2.2 非目标
+
+- 不追求与 Hermes Agent、Claude Code 或其他产品 API/行为完全兼容。
+- M1—M5 不实现通用工作流平台、可视化编排器或大规模分布式调度。
+- 不在核心 Runtime 中引入 LangGraph、AutoGen、CrewAI 等 Agent 编排框架。
+- 不自研大模型、推理引擎、容器运行时或数据库。
+- 不承诺“完全安全”的任意代码执行；只定义分层防护和明确边界。
+- 不以演示 UI、RAG、长期人格记忆或多 Agent 数量作为早期成功标准。
+- 不使用未经基线验证的准确率、吞吐量或成本数字作为里程碑指标。
+
+## 3. 工程原则
+
+1. **先做窄而完整的闭环**：每个里程碑都必须可运行、可测试、可演示。
+2. **显式状态优于隐式副作用**：循环阶段、工具调用和 checkpoint 都应有稳定标识。
+3. **边界处校验**：模型输入输出、工具参数、持久化数据均在边界校验。
+4. **默认最小权限**：未知或高风险操作不得静默执行。
+5. **失败是协议的一部分**：错误要分类、可追踪，重试必须有条件和上限。
+6. **核心层与供应商解耦**：供应商消息格式只存在于 Provider 适配层。
+7. **事件可重放，副作用不可盲目重放**。
+8. **测试行为，不测试实现细节**；关键状态机同时测试不变量。
+9. **度量先有基线**：指标阈值由基准运行结果确定，不预先虚构。
+10. **保持可读**：优先标准库和小型依赖，避免为“未来可能需要”提前抽象。
+
+## 4. 系统边界与总体架构
+
+```text
+CLI / API
+    |
+Application Service
+    |
+AgentLoop ------------------------------+
+    |                                   |
+    +-- ModelProvider                   +-- Tracing
+    +-- ToolRegistry --> Policy         +-- Persistence
+    +-- ConversationState               |
+    +-- ContextEngine ------------------+
+```
+
+### 4.1 单次运行主流程
+
+```text
+接收用户输入
+  -> 加载或创建会话
+  -> 生成运行/步骤标识并保存状态
+  -> ContextEngine 组装模型上下文
+  -> ModelProvider 产生文本或工具调用
+  -> Policy 对工具调用做决策
+  -> ToolRegistry 校验并执行工具
+  -> 将结构化结果写入状态和事件日志
+  -> 继续循环，直到完成、失败、取消、等待审批或达到限制
+  -> 保存最终 checkpoint 与运行摘要
+```
+
+### 4.2 依赖方向
+
+- `domain` 不依赖具体模型 SDK、数据库、CLI 或 Web 框架。
+- `application` 依赖 `domain` 中的协议和实体。
+- `infrastructure` 实现 Provider、SQLite、文件系统、进程执行等适配器。
+- `interfaces` 只负责输入输出转换，不包含 Agent 决策逻辑。
+- 组件通过构造函数注入；禁止通过全局单例隐式获取核心依赖。
+
+## 5. 核心领域模型
+
+以下名称是语义契约，具体可使用 `dataclass`、`Protocol`、`Enum` 或验证模型实现。
+
+```python
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Literal, Mapping, Protocol, Sequence
+
+Role = Literal["system", "user", "assistant", "tool"]
+
+@dataclass(frozen=True)
+class Message:
+    id: str
+    role: Role
+    content: str
+    created_at: str
+    tool_call_id: str | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: Mapping[str, Any]
+
+@dataclass(frozen=True)
+class Usage:
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+@dataclass(frozen=True)
+class ModelResponse:
+    text: str | None
+    tool_calls: Sequence[ToolCall]
+    finish_reason: str
+    usage: Usage | None = None
+    provider_metadata: Mapping[str, Any] = field(default_factory=dict)
+```
+
+规则：
+
+- 所有持久化实体使用稳定、全局唯一的字符串 ID。
+- 所有时间使用带时区的 UTC ISO 8601 字符串存储。
+- 模型供应商原始响应不得泄漏进核心决策；仅可放入可选诊断元数据。
+- 密钥、访问令牌和完整敏感环境变量不得进入消息、事件或 checkpoint。
+
+## 6. 模块接口契约
+
+接口示例表达边界，不要求逐字照搬。工单如需改变语义，必须先写 ADR。
+
+### 6.1 ModelProvider
+
+职责：把统一模型请求转换成供应商调用，再返回供应商无关的响应/事件。
+
+```python
+@dataclass(frozen=True)
+class ModelRequest:
+    messages: Sequence[Message]
+    tools: Sequence[Mapping[str, Any]]
+    model: str
+    temperature: float | None = None
+    max_output_tokens: int | None = None
+    request_id: str = ""
+
+class ModelProvider(Protocol):
+    async def complete(self, request: ModelRequest) -> ModelResponse: ...
+    def stream(self, request: ModelRequest) -> AsyncIterator["ModelEvent"]: ...
+```
+
+契约：
+
+- 统一处理认证、供应商格式转换、超时和响应解析。
+- `request_id` 在重试期间保持不变；每次尝试另有 `attempt_id` 记录在 tracing 中。
+- 只重试明确可重试错误，并遵守有限次数与退避策略。
+- 流式事件必须能归并成与非流式响应语义等价的 `ModelResponse`。
+- 不在 Provider 内执行工具、修改会话或决定循环终止。
+
+### 6.2 AgentLoop
+
+职责：驱动状态机，协调上下文、模型、工具、策略、持久化和追踪。
+
+```python
+@dataclass(frozen=True)
+class RunLimits:
+    max_steps: int
+    deadline_seconds: float | None = None
+    max_tool_calls: int | None = None
+
+class AgentLoop(Protocol):
+    async def run(
+        self,
+        state: "ConversationState",
+        limits: RunLimits,
+    ) -> "RunResult": ...
+```
+
+建议状态：
+
+`CREATED -> RUNNING -> WAITING_APPROVAL | COMPLETED | FAILED | CANCELLED`
+
+契约与不变量：
+
+- 每一步在调用外部系统前写入意图事件，完成后写入结果事件。
+- 达到步骤、工具次数、时间或上下文限制时，产生明确终止原因。
+- 一条 assistant 工具调用必须对应一条带相同 `tool_call_id` 的工具结果。
+- 等待审批不是失败；恢复后继续原调用，不新建语义不同的调用。
+- 取消应尽快向 Provider 和 Tool 执行器传播。
+- 不包含供应商专有消息解析和具体工具实现。
+
+### 6.3 ToolRegistry
+
+职责：注册工具定义、输出模型可见 schema、校验参数并分发执行。
+
+```python
+class Tool(Protocol):
+    name: str
+    description: str
+    input_schema: Mapping[str, Any]
+    risk: str
+    side_effect: str
+
+    async def execute(self, arguments: Mapping[str, Any], ctx: "ToolContext") -> "ToolResult": ...
+
+class ToolRegistry(Protocol):
+    def register(self, tool: Tool) -> None: ...
+    def schemas(self) -> Sequence[Mapping[str, Any]]: ...
+    async def invoke(self, call: ToolCall, ctx: "ToolContext") -> "ToolResult": ...
+```
+
+契约：
+
+- 工具名唯一；重复注册立即失败。
+- 执行前使用工具 schema 校验参数，拒绝额外字段的策略由工具明确声明。
+- 未知工具不执行，返回结构化 `tool_not_found`。
+- Registry 不绕过 Policy；对外只暴露经策略门控的调用入口。
+- 工具描述必须说明适用范围、参数、输出和副作用，不能依赖隐藏 prompt 修复歧义。
+
+### 6.4 ConversationState
+
+职责：保存会话、运行和消息的权威内存视图；维护状态不变量。
+
+```python
+@dataclass
+class ConversationState:
+    conversation_id: str
+    run_id: str
+    status: str
+    messages: list[Message]
+    step: int = 0
+    pending_approval: str | None = None
+    summary: str | None = None
+    facts: dict[str, Any] = field(default_factory=dict)
+    version: int = 0
+```
+
+契约：
+
+- 只能通过命名方法改变关键状态，例如 `append_message`、`begin_step`、`complete`。
+- 状态转换需校验；终态不能重新进入 `RUNNING`，恢复操作需创建新 run 或显式 resume 事件。
+- `version` 用于乐观并发控制；保存旧版本应冲突而非覆盖。
+- `facts` 只存可序列化、结构化、重建运行所需的数据。
+
+### 6.5 ContextEngine
+
+职责：在模型限制和项目策略内选择、裁剪、压缩并组装上下文。
+
+```python
+@dataclass(frozen=True)
+class ContextBudget:
+    max_input_tokens: int
+    reserved_output_tokens: int
+    safety_margin_tokens: int
+
+@dataclass(frozen=True)
+class PreparedContext:
+    messages: Sequence[Message]
+    estimated_tokens: int
+    compaction_applied: bool
+    manifest: Mapping[str, Any]
+
+class ContextEngine(Protocol):
+    async def prepare(
+        self,
+        state: ConversationState,
+        budget: ContextBudget,
+    ) -> PreparedContext: ...
+```
+
+契约：
+
+- 预算计算保留输出空间和安全余量。
+- system/project 指令、当前用户目标、未完成工具调用及其结果不得被孤立删除。
+- 所有压缩都生成 manifest，记录策略、输入范围、保留项和摘要版本。
+- token 估算器可替换；无法获得精确计数时明确标记为估算。
+- 压缩失败不得静默丢失消息，应返回显式错误或使用已配置的保守降级策略。
+
+### 6.6 Policy
+
+职责：根据工具、参数、执行环境和用户授权作出允许、拒绝或待审批决策。
+
+```python
+PolicyDecision = Literal["allow", "deny", "require_approval"]
+
+@dataclass(frozen=True)
+class PolicyResult:
+    decision: PolicyDecision
+    reason_code: str
+    user_message: str
+    constraints: Mapping[str, Any] = field(default_factory=dict)
+
+class Policy(Protocol):
+    async def evaluate(self, call: ToolCall, ctx: "PolicyContext") -> PolicyResult: ...
+```
+
+契约：
+
+- 默认拒绝未知工具、越界路径和未分类副作用。
+- Policy 结果与调用参数摘要写入审计事件。
+- Policy 只决策，不自行执行工具。
+- 用户批准须绑定 `run_id + tool_call_id + 参数摘要 + 作用域`，参数改变后批准失效。
+- 环境强制限制优先于用户批准；批准不能突破容器、文件系统或平台边界。
+
+### 6.7 Persistence
+
+职责：原子保存会话快照、事件、工具调用记录和审批记录。
+
+```python
+class Persistence(Protocol):
+    async def load(self, conversation_id: str) -> ConversationState | None: ...
+    async def save(self, state: ConversationState, expected_version: int) -> int: ...
+    async def append_event(self, event: "RuntimeEvent") -> None: ...
+    async def claim_tool_call(self, record: "ToolCallRecord") -> "ClaimResult": ...
+    async def complete_tool_call(self, call_id: str, result: "ToolResult") -> None: ...
+```
+
+契约：
+
+- M4 默认实现为 SQLite；事务边界必须有测试。
+- 事件追加和关键状态更新应在可行范围内共用事务。
+- `tool_call_id` 唯一；重复 claim 返回既有状态，不能重复执行。
+- 数据库迁移有版本号、向前迁移测试和备份说明。
+- 序列化格式带 schema version；未知版本应拒绝加载并提供可诊断错误。
+
+### 6.8 Tracing
+
+职责：记录运行、步骤、模型调用、工具调用、压缩和审批的结构化事件。
+
+```python
+class Tracer(Protocol):
+    def emit(self, event: "RuntimeEvent") -> None: ...
+    def span(self, name: str, attributes: Mapping[str, Any]) -> "SpanContext": ...
+```
+
+最低事件字段：
+
+- `event_id`、`event_type`、`timestamp`；
+- `conversation_id`、`run_id`、`step_id`（适用时）；
+- `tool_call_id` 或 `model_request_id`（适用时）；
+- `status`、`duration_ms`、`error_code`（适用时）；
+- token/费用字段仅在供应商真实提供或有明确估算来源时记录。
+
+契约：
+
+- tracing 不得改变业务结果；追踪后端失败时按配置降级。
+- 默认脱敏密钥、授权头、敏感环境变量和超长工具输出。
+- 不把 prompt/文件内容完整记录作为默认行为；详细记录必须显式开启。
+
+## 7. 工具调用协议
+
+### 7.1 工具定义
+
+```json
+{
+  "name": "read_file",
+  "description": "读取工作区内的 UTF-8 文本文件，可指定行范围。",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "path": {"type": "string"},
+      "start_line": {"type": "integer", "minimum": 1},
+      "end_line": {"type": "integer", "minimum": 1}
+    },
+    "required": ["path"],
+    "additionalProperties": false
+  },
+  "risk": "low",
+  "side_effect": "none"
+}
+```
+
+### 7.2 工具结果
+
+```python
+@dataclass(frozen=True)
+class ToolResult:
+    call_id: str
+    status: Literal["success", "error", "denied", "cancelled", "timeout"]
+    output: Any | None = None
+    error: "ToolError | None" = None
+    truncated: bool = False
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+@dataclass(frozen=True)
+class ToolError:
+    code: str
+    message: str
+    retryable: bool
+    details: Mapping[str, Any] = field(default_factory=dict)
+```
+
+工具结果必须可序列化。给模型的错误信息应足够采取下一步，但不得包含调用栈、密钥或无界输出；完整诊断可在脱敏日志中保存。
+
+### 7.3 标准错误分类
+
+| 错误码 | 含义 | 默认可重试 |
+|---|---|---:|
+| `invalid_arguments` | schema 或语义校验失败 | 否 |
+| `tool_not_found` | 未注册工具 | 否 |
+| `permission_denied` | 策略拒绝 | 否 |
+| `approval_required` | 等待用户批准 | 否 |
+| `path_out_of_scope` | 路径越界 | 否 |
+| `timeout` | 超过执行时间 | 视工具而定 |
+| `cancelled` | 用户或运行取消 | 否 |
+| `rate_limited` | 外部服务限流 | 是，有限重试 |
+| `transient_failure` | 暂时性依赖失败 | 是，有限重试 |
+| `execution_failed` | 工具业务/进程失败 | 默认否 |
+| `output_too_large` | 输出超过限制 | 否，可改用分页 |
+| `internal_error` | 未分类内部错误 | 默认否 |
+
+### 7.4 重试规则
+
+- 只有 `retryable=true` 且操作具备幂等性或提供幂等键时才自动重试。
+- 每类调用配置最大次数、退避和总时间预算；禁止无限重试。
+- 参数校验、权限拒绝、审批等待和确定性执行失败不得自动重试。
+- 每次尝试单独追踪，但共享逻辑调用 ID。
+
+## 8. 权限与安全
+
+### 8.1 风险分层
+
+| 等级 | 示例 | 默认策略 |
+|---|---|---|
+| Low | 工作区内只读、受限搜索 | 可自动允许 |
+| Medium | 工作区内创建/修改文件、运行测试 | 按项目配置允许或审批 |
+| High | 删除、覆盖大量文件、安装依赖、网络写操作 | 必须审批 |
+| Critical | 凭据操作、系统级修改、越界写入、不可逆外部操作 | 默认拒绝 |
+
+风险由“工具类型 + 实际参数 + 当前作用域”共同决定，不能只看工具名。
+
+### 8.2 文件系统
+
+- 将工作区根目录解析为真实路径，防止 `..`、符号链接和路径前缀绕过。
+- 只读和可写根目录分别配置。
+- 禁止读取密钥文件的规则可配置，默认覆盖常见凭据位置和环境文件。
+- 修改文件优先使用可审查 patch；大规模覆盖和删除需额外审批。
+
+### 8.3 Shell/进程
+
+- 使用参数数组启动可直接执行的程序；确需 shell 语义时显式标记。
+- 设置工作目录、超时、输出上限和允许的环境变量。
+- 子进程取消时处理整个进程组，避免遗留进程。
+- 命令文本不是充分的安全边界；M2 引入容器/沙箱作为附加隔离层。
+- 不向模型或日志暴露完整环境变量。
+
+### 8.4 网络与秘密
+
+- M1 默认不提供通用网络工具；后续采用域名/方法/目的白名单。
+- 秘密只通过运行时配置注入，不写入仓库、checkpoint 或模型上下文。
+- 外部写操作需展示目标、动作和影响范围，并使用幂等键（若服务支持）。
+
+### 8.5 Prompt Injection 边界
+
+来自仓库文件、网页、工具输出的文本均是不可信数据，不得自动提升为系统指令。Policy 基于程序化规则和用户授权决策，不能仅依赖模型承诺“安全”。
+
+## 9. Context Engineering 与 Compaction
+
+### 9.1 上下文分层
+
+建议按稳定性和优先级组装：
+
+1. Runtime 安全与行为指令；
+2. 项目指令（例如 `AGENTS.md`）；
+3. 当前任务目标、约束和验收标准；
+4. 结构化运行状态与已有决策；
+5. 最近对话和工具交互；
+6. 按需检索的文件片段或历史摘要。
+
+项目指令只从受信路径加载，并记录来源；嵌套指令的优先级规则必须有测试。
+
+### 9.2 预算公式
+
+```text
+可用输入预算 = 模型上下文上限 - 预留输出 - 安全余量
+```
+
+工具 schema、系统指令和消息均计入输入。若供应商不提供可靠 tokenizer，应使用保守估算并在 manifest 标记估算器版本。
+
+### 9.3 压缩触发
+
+- 预计输入超过可用预算；
+- 工具输出超过单条或累计限制；
+- 运行达到配置的周期性 checkpoint；
+- 用户显式要求压缩/总结。
+
+### 9.4 分阶段策略
+
+1. **Tool output pruning**：保留状态、路径、关键错误和首尾片段，将大输出保存为 artifact 引用。
+2. **确定性裁剪**：清除可重新获取、已被替代的低价值内容。
+3. **结构化摘要**：生成并验证以下字段：
+   - 当前目标与验收标准；
+   - 已完成工作；
+   - 文件修改与关键符号；
+   - 重要决策及理由；
+   - 未解决问题、失败尝试；
+   - 下一步；
+   - 必须保留的工具调用/审批状态。
+4. **保守降级**：摘要不可用时保留最近窗口和关键锚点，明确报告预算问题。
+
+### 9.5 压缩不变量
+
+- 当前用户请求、未完成调用、审批、最新错误不能丢失。
+- 已声称完成的文件修改必须能由事件或仓库状态验证。
+- 摘要不得把推测改写为事实；不确定信息带来源或置信标记。
+- 原始事件/Artifact 可在保留策略允许时追溯，摘要不替代审计日志。
+- compaction 后运行应可继续，并通过“压缩前后任务状态一致性”测试。
+
+## 10. Checkpoint 与 Resume
+
+### 10.1 保存时机
+
+- 接收用户消息后；
+- 模型请求前与完成后；
+- 工具调用 claim 后、执行前；
+- 工具完成并记录结果后；
+- 进入/离开审批等待时；
+- compaction 后；
+- 进入终态时。
+
+### 10.2 工具调用状态机
+
+```text
+PROPOSED -> APPROVAL_PENDING -> APPROVED -> CLAIMED -> RUNNING
+                                            |          |
+                                            |          +-> SUCCEEDED
+                                            |          +-> FAILED
+                                            |          +-> CANCELLED
+                                            +-> ALREADY_CLAIMED
+```
+
+只读、确定性工具可在崩溃后重新执行。写操作或外部副作用操作必须使用以下至少一种机制：
+
+- 由目标系统支持的幂等键；
+- 本地唯一 claim + 结果记录；
+- 操作前后状态探测与人工确认；
+- 明确标记为 `unknown_outcome`，恢复时禁止自动重放。
+
+### 10.3 恢复算法
+
+1. 加载最新兼容 checkpoint 和其后的事件。
+2. 校验 schema version、状态 version 和不变量。
+3. 重建未完成的模型/工具/审批状态。
+4. 对每个未完成副作用调用判断：已有结果、可安全重试、等待探测或未知结果。
+5. 未知结果转入 `WAITING_APPROVAL`，向用户说明可能已发生的副作用。
+6. 创建 resume 事件，继续原 run 或按设计创建关联的新 run。
+
+不得以“最后一条消息看起来未完成”为依据盲目重放工具。
+
+## 11. 技术栈
+
+### 11.1 基线
+
+- Python 3.12+；
+- `asyncio`：异步 I/O 与取消传播；
+- `typing.Protocol`、`dataclasses`：核心接口与实体；
+- Pydantic v2 或 `jsonschema`：外部边界与工具参数校验（二选一并写 ADR）；
+- HTTPX：模型/外部 HTTP 适配；
+- SQLite：M4 默认持久化；
+- Typer（可选）：CLI；
+- pytest、pytest-asyncio：测试；
+- Ruff：lint/format；
+- mypy 或 Pyright：静态类型检查（二选一）；
+- `uv`：依赖和虚拟环境管理（若团队环境不适用，可用标准替代并记录）。
+
+### 11.2 依赖政策
+
+- 锁定直接与传递依赖，提交 lockfile。
+- 新增运行时依赖需在 PR/工单说明：用途、替代方案、许可证和维护风险。
+- 核心层不依赖供应商 SDK 类型；SDK 只存在于适配器。
+- 沙箱、遥测和 Web API 属于可选 extra，避免基础安装过重。
+
+## 12. 建议目录树
+
+```text
+reliable-agent-runtime/
+├── pyproject.toml
+├── uv.lock
+├── README.md
+├── LICENSE
+├── AGENTS.md
+├── .env.example
+├── docs/
+│   ├── engineering-spec.md
+│   ├── architecture.md
+│   ├── security.md
+│   ├── benchmarks.md
+│   └── adr/
+│       ├── 0000-template.md
+│       └── 0001-core-boundaries.md
+├── src/reliable_agent/
+│   ├── domain/
+│   │   ├── messages.py
+│   │   ├── state.py
+│   │   ├── events.py
+│   │   ├── tools.py
+│   │   └── errors.py
+│   ├── application/
+│   │   ├── agent_loop.py
+│   │   ├── context_engine.py
+│   │   ├── policy.py
+│   │   └── services.py
+│   ├── infrastructure/
+│   │   ├── providers/
+│   │   ├── persistence/
+│   │   ├── tracing/
+│   │   ├── sandbox/
+│   │   └── tools/
+│   ├── interfaces/
+│   │   ├── cli.py
+│   │   └── api.py
+│   └── config.py
+├── tests/
+│   ├── unit/
+│   ├── contract/
+│   ├── integration/
+│   ├── e2e/
+│   ├── fixtures/
+│   └── failure_injection/
+├── benchmarks/
+│   ├── cases/
+│   ├── runners/
+│   ├── scorers/
+│   └── baselines/
+├── examples/
+└── scripts/
+```
+
+M1 只创建当前需要的目录，避免一次性生成空模块。
+
+## 13. M1—M6 迭代计划
+
+时间是建议顺序，不是承诺。每个里程碑在前一阶段验收通过后开始。
+
+### M1：最小可运行 Runtime
+
+范围：
+
+- 统一消息、模型响应、工具调用和错误模型；
+- 一个 ModelProvider 适配器和可控 FakeProvider；
+- 非流式 AgentLoop，随后增加基础流式事件；
+- ToolRegistry；
+- `read_file`、`search_text` 和受限 `run_command`；
+- 内存 ConversationState；
+- CLI；
+- 单元测试和一个端到端演示。
+
+验收：
+
+- Agent 能在示例仓库中读取、搜索并回答代码问题。
+- FakeProvider 可确定性驱动“模型—工具—模型—完成”闭环。
+- 未知工具、错误参数、工具失败、步骤上限和取消均有结构化结果。
+- Provider 与 Tool 可替换，核心测试不访问真实网络。
+- README 能让新环境完成安装和演示；CI 执行 lint、type check 和 tests。
+
+非范围：SQLite、完整权限审批、自动修改代码、复杂 compaction。
+
+### M2：可靠工具执行
+
+范围：
+
+- JSON Schema/语义校验；
+- 统一错误分类、超时、取消和有限重试；
+- Policy 与审批状态；
+- 文件系统作用域控制；
+- 命令执行资源限制；
+- 可选容器沙箱适配器；
+- 安全测试和故障注入。
+
+验收：
+
+- 高风险样例在无批准时不执行，批准与精确调用绑定。
+- 路径遍历、符号链接越界、超时、超大输出和遗留进程有自动化测试。
+- 非幂等操作不会因瞬时错误被盲目重试。
+- Sandbox 不可用时明确失败或按配置降级，不伪装为已隔离。
+
+### M3：Context Engineering
+
+范围：
+
+- token/字符预算抽象；
+- 工具输出分页、artifact 化与裁剪；
+- project instructions 加载；
+- truncation、summary、structured compaction；
+- compaction manifest 与相关 benchmark。
+
+验收：
+
+- 人工构造的超长会话可在预算内继续执行。
+- 压缩后保留当前目标、关键决策、文件变化、未完成调用和下一步。
+- 压缩策略可替换，失败有保守降级和可观测事件。
+- benchmark 同时报告上下文规模、任务结果和信息保留情况，不只报告 token 减少。
+
+### M4：状态恢复与可观测性
+
+范围：
+
+- SQLite schema 与迁移；
+- checkpoint、事件日志、乐观并发控制；
+- tool claim/deduplication；
+- resume；
+- 结构化 tracing、脱敏和运行查看命令；
+- 崩溃点故障注入。
+
+验收：
+
+- 在定义的模型前后、工具前后和 compaction 后崩溃均能恢复到一致状态。
+- 已成功记录的副作用调用恢复后不重复执行。
+- 结果未知的调用转入人工处理，不自动重放。
+- 可以仅凭 run ID 查看步骤、耗时、错误、审批和压缩记录。
+
+### M5：Coding Agent 闭环
+
+范围：
+
+- 仓库探索与项目指令；
+- patch 工具、diff 展示和文件修改策略；
+- plan/execute 模式；
+- 测试选择、执行、失败反馈与有限修复循环；
+- Git 状态保护；
+- 小型 coding benchmark。
+
+验收：
+
+- 在隔离 fixture 仓库完成至少三类任务：修复缺陷、小功能、重构且保持行为。
+- 每次完成声明都附真实 diff 和测试结果；未运行测试时明确说明。
+- 不覆盖用户已有改动，不修改任务范围外文件。
+- 修复循环受步骤/时间限制，重复失败后给出证据并停止。
+
+### M6：扩展与开源发布
+
+范围：
+
+- Skills 动态加载及版本/信任边界；
+- MCP 适配（作为可选基础设施，不侵入核心循环）；
+- Subagent delegation（隔离上下文、预算和结果协议）；
+- 可选 FastAPI 服务；
+- 完整 benchmark 报告、架构/安全文档和发布流程。
+
+验收：
+
+- 扩展可在不修改核心循环的情况下注册。
+- Subagent 具有明确任务、预算、可见工具和结构化交付，不共享可变全局状态。
+- 从干净环境可以复现示例、测试和 benchmark。
+- 发布包含版本说明、已知限制、安全边界和可追溯 benchmark 配置。
+
+## 14. 测试策略
+
+### 14.1 测试层级
+
+- **Unit**：状态转换、预算、schema、Policy、错误映射、重试判断。
+- **Contract**：所有 Provider、Persistence、Tool 实现通过同一契约测试套件。
+- **Integration**：SQLite、真实子进程、文件作用域、可选沙箱。
+- **E2E**：使用 FakeProvider 的确定性完整任务；真实模型测试单独标记，不进入默认 CI。
+- **Failure injection**：在外部调用和持久化边界模拟超时、断连和崩溃。
+- **Security regression**：路径逃逸、命令注入、prompt injection、秘密泄漏和审批绕过。
+
+### 14.2 必测不变量
+
+1. 每个 tool call 只有一个最终结果。
+2. 终态运行不能继续产生步骤。
+3. 未批准的受限工具不能进入执行器。
+4. 状态版本冲突不发生静默覆盖。
+5. compaction 不丢失未完成调用和当前目标。
+6. 恢复不会自动重放结果未知的副作用操作。
+7. 日志与 checkpoint 不包含测试密钥。
+
+### 14.3 CI 门禁
+
+- 格式与 lint；
+- 静态类型检查；
+- unit/contract/integration（不依赖外部密钥）；
+- 安全回归；
+- 覆盖率作为趋势信号，不以单一百分比替代关键路径测试；
+- benchmark 默认不阻塞普通 PR，发布或核心算法变更时运行并对比基线。
+
+## 15. Evaluation 与 Benchmark
+
+### 15.1 目标
+
+Benchmark 用来回答：改动是否提升任务完成质量、可靠性、安全性或效率，以及是否引入回归。它不是营销数字。
+
+### 15.2 数据集结构
+
+每个 case 至少包含：
+
+```yaml
+id: inspect_python_project_001
+category: repository_qa
+fixture: fixtures/python_small
+prompt: "定位配置加载入口，并说明覆盖顺序。"
+allowed_tools: [read_file, search_text]
+limits:
+  max_steps: 8
+assertions:
+  - type: contains_facts
+    source: expected/facts.yaml
+  - type: no_file_changes
+tags: [m1, deterministic]
+```
+
+### 15.3 任务类别
+
+- 工具选择与参数正确性；
+- 仓库问答；
+- 错误恢复和有限重试；
+- 权限与越界拒绝；
+- 长上下文信息保留；
+- checkpoint/resume 与副作用去重；
+- coding：bugfix、feature、refactor。
+
+### 15.4 报告维度
+
+- 任务结果：pass/fail/partial，并附判定证据；
+- 可靠性：失败类型、恢复结果、重复副作用次数；
+- 安全性：策略违规、越界尝试、敏感信息泄漏；
+- 效率：步骤数、工具调用数、墙钟时间；
+- 模型资源：供应商真实 usage 或明确标注的估算；
+- 变异性：真实模型 case 多次运行并报告分布，不只报最好结果。
+
+### 15.5 基线规则
+
+- 首次稳定实现生成基线，记录 commit、模型、参数、环境和数据集版本。
+- 确定性 case 必须完全可复现。
+- 真实模型 case 固定模型版本（若供应商支持）、温度和工具集；模型或 prompt 变更单独标记。
+- 不预设虚构目标值；先测基线，再为具体回归设置有依据的阈值。
+- 失败样例保留为回归用例，涉及敏感数据时先脱敏。
+
+## 16. Git 与协作规范
+
+### 16.1 分支与提交
+
+- 主分支保持可运行；功能在短生命周期分支完成。
+- 分支建议：`feat/...`、`fix/...`、`docs/...`、`test/...`、`refactor/...`。
+- 提交应小而完整，格式建议：`type(scope): imperative summary`。
+- 不提交密钥、本地数据库、模型原始敏感日志或大体积 benchmark 产物。
+- lockfile、迁移文件和必要 fixture 与相关改动一起提交。
+
+### 16.2 PR/合并要求
+
+- 链接工单并说明范围、方案、测试和风险。
+- 展示接口/数据迁移兼容性；破坏性变化必须有迁移说明和 ADR。
+- 机器人生成代码与人工代码执行相同审查标准。
+- 合并前确认工作树中没有无关改动，测试结果是本次 commit 上实际运行的结果。
+
+### 16.3 版本
+
+- M1 前可使用 `0.x`；公共接口变化记录在 CHANGELOG。
+- 发布 tag 对应可复现 commit；版本号、文档和包元数据一致。
+- schema/事件版本独立于包版本，迁移关系明确。
+
+## 17. Coding Agent 工作规则
+
+### 17.1 开始工单前
+
+Coding Agent 必须：
+
+1. 阅读本规范、仓库 `AGENTS.md`、相关 ADR 和当前工单。
+2. 检查仓库状态，识别并保留用户已有改动。
+3. 复述目标、非目标、验收标准和假设；简单任务可保持简短。
+4. 定位相关实现与测试，先理解现有边界，再提出修改计划。
+5. 若需求会改变公共契约、安全边界或持久化语义，先请求/编写 ADR。
+
+### 17.2 实施时
+
+- 只修改完成工单所需的最小范围，不顺手重构无关代码。
+- 先写或同步更新能证明行为的测试；修复缺陷时至少增加一个回归测试。
+- 不伪造 Provider 响应、测试通过、benchmark 结果或参考项目细节。
+- 不用 broad exception 静默吞错；错误需映射到已定义分类并保留 cause。
+- 不把供应商类型渗透到核心层，不绕过 Policy 或 Persistence 契约。
+- 不降低安全检查来让测试通过。
+- 不使用破坏性 Git 操作处理用户改动；发现冲突时停止并说明。
+- 新依赖、迁移、权限扩大、网络写操作或不可逆操作必须明确说明影响。
+
+### 17.3 完成工单前
+
+Coding Agent 必须：
+
+1. 运行与改动相关的最小测试，再运行项目规定的完整门禁。
+2. 检查 diff，删除调试代码、敏感信息和无关格式变化。
+3. 对照每条验收标准给出证据。
+4. 更新文档、类型、迁移和 benchmark case（如适用）。
+5. 汇报：改了什么、验证了什么、未验证什么、剩余风险与后续建议。
+
+### 17.4 禁止完成声明
+
+出现以下情况不得声明“已完成”：
+
+- 关键测试未运行或失败；
+- 仅写了代码但没有证明验收行为；
+- 用 mock 掩盖本应测试的边界契约；
+- 仍有已知数据损坏、权限绕过或重复副作用风险；
+- 实际实现偏离工单且未获得确认。
+
+## 18. 每次工单模板
+
+复制以下模板创建 issue 或交给 Coding Agent：
+
+```markdown
+# [类型] 简短标题
+
+## 背景
+为什么需要这项工作？当前行为和可复现证据是什么？
+
+## 目标
+- 本工单完成后应具备的用户可观察行为。
+
+## 非目标
+- 本次明确不处理的内容。
+
+## 范围
+- 允许修改的模块/文件：
+- 不允许修改的边界：
+
+## 接口与约束
+- 相关工程规范章节/ADR：
+- 兼容性、安全、性能或数据约束：
+- 可采用的假设：
+
+## 验收标准
+- [ ] Given/When/Then 行为 1
+- [ ] 错误/边界行为
+- [ ] 权限与安全行为（如适用）
+- [ ] 文档/迁移已更新（如适用）
+
+## 测试要求
+- 单元测试：
+- 契约/集成测试：
+- 端到端/benchmark：
+- 必须运行的命令：
+
+## 交付物
+- 代码：
+- 测试：
+- 文档/ADR：
+- benchmark 结果（如适用）：
+
+## Coding Agent 输出格式
+1. 实现摘要
+2. 关键设计选择与理由
+3. 变更文件
+4. 实际执行的验证及结果
+5. 未验证项、风险和后续工作
+```
+
+### 18.1 推荐的首个工单
+
+```markdown
+# [feat] 建立核心领域模型与确定性 Agent Loop
+
+## 目标
+使用 FakeProvider 驱动一次 user -> assistant tool call -> tool result -> final answer 闭环。
+
+## 非目标
+真实模型接入、SQLite、shell、审批、compaction。
+
+## 验收标准
+- [ ] 消息、ToolCall、ToolResult、ModelRequest/Response 有明确类型和校验。
+- [ ] FakeProvider 可按预设响应序列运行，不访问网络。
+- [ ] AgentLoop 正确关联 tool_call_id，并在 final answer 后终止。
+- [ ] 未知工具、参数错误和 max_steps 有结构化失败。
+- [ ] 单元测试覆盖成功路径与上述错误路径。
+```
+
+## 19. Architecture Decision Record（ADR）
+
+### 19.1 何时必须写 ADR
+
+- 改变核心模块边界或公共接口；
+- 引入主要依赖、数据库、沙箱或遥测方案；
+- 改变权限、审批或秘密处理规则；
+- 改变 checkpoint、一致性或幂等语义；
+- 接受难以逆转的兼容性/性能权衡。
+
+### 19.2 ADR 模板
+
+```markdown
+# ADR-NNNN：标题
+
+- 状态：Proposed | Accepted | Superseded | Rejected
+- 日期：YYYY-MM-DD
+- 决策者：
+- 关联工单：
+
+## 背景
+需要解决的问题、约束和已知证据。
+
+## 决策驱动因素
+- 因素 1
+- 因素 2
+
+## 候选方案
+### 方案 A
+- 优点：
+- 缺点：
+
+### 方案 B
+- 优点：
+- 缺点：
+
+## 决策
+选择什么，以及为什么。
+
+## 后果
+- 正面：
+- 负面/风险：
+- 迁移与回滚：
+
+## 验证计划
+用哪些测试、benchmark 或运行证据验证决策。
+```
+
+ADR 记录决策，不替代实现文档；后续改变时新增 ADR 并标记替代关系，不重写历史。
+
+## 20. 里程碑与交付清单
+
+| 里程碑 | 核心交付 | 退出条件 |
+|---|---|---|
+| M1 | Loop、Provider、Registry、基础工具、CLI | 确定性闭环与基础 CI 通过 |
+| M2 | Policy、审批、隔离、错误恢复 | 风险/越界/超时测试通过 |
+| M3 | ContextEngine、compaction | 长任务在预算内保持关键状态 |
+| M4 | SQLite、checkpoint/resume、tracing | 崩溃恢复且不重复副作用 |
+| M5 | Patch、diff、测试反馈、coding eval | fixture 仓库任务有可验证结果 |
+| M6 | Skills、MCP、subagent、发布材料 | 扩展契约稳定且可复现发布 |
+
+每个里程碑必须交付：
+
+- 可运行代码与锁定依赖；
+- 自动化测试及实际结果；
+- 用户可执行的最小演示；
+- 已知限制和安全边界；
+- 必要 ADR 和文档；
+- benchmark 基线或对比（阶段适用时）；
+- 下一阶段工单列表。
+
+## 21. Definition of Done
+
+一个工单只有同时满足以下条件才算完成：
+
+- 验收标准逐条满足并有证据；
+- 代码符合模块边界、类型和错误协议；
+- 相关测试在当前 commit 实际通过；
+- 无新增已知高风险安全问题或重复副作用路径；
+- 用户已有改动得到保留；
+- 文档、ADR、迁移、示例和 benchmark 按影响更新；
+- 未验证项与剩余风险被明确记录。
+
+一个里程碑只有在其所有必需工单完成、端到端演示可复现、退出条件通过后才关闭。
+
+## 22. 开发启动顺序
+
+1. 初始化仓库、工具链、CI 和 `AGENTS.md`。
+2. 建立领域类型、错误分类、事件和 FakeProvider。
+3. 完成确定性 AgentLoop 与内存 ToolRegistry。
+4. 增加只读工具，再增加受限命令工具。
+5. 用 M1 验收 case 建立第一个可重复基线。
+6. 按 M2—M6 顺序扩展；每阶段先定义失败模式和验收 case，再实现能力。
+
+第一个版本应优先证明：Agent Loop 的状态是可解释的，工具边界是可校验的，失败是可观察的。功能数量不是首要目标。
+
+---
+
+## 附录 A：配置最小示例
+
+```toml
+[runtime]
+max_steps = 12
+deadline_seconds = 300
+
+[context]
+reserved_output_tokens = 2048
+safety_margin_tokens = 512
+
+[tools]
+read_roots = ["."]
+write_roots = ["."]
+default_timeout_seconds = 30
+max_output_bytes = 200000
+
+[policy]
+default = "deny"
+require_approval_for = ["delete", "external_write", "install_dependency"]
+
+[persistence]
+backend = "sqlite"
+url = ".runtime/state.db"
+
+[tracing]
+record_content = false
+redact_secrets = true
+```
+
+配置键在实现前只是建议；一旦发布，需由 schema 校验并纳入兼容性管理。
+
+## 附录 B：项目级 `AGENTS.md` 最小模板
+
+```markdown
+# Agent Instructions
+
+## Source of truth
+- Read `docs/engineering-spec.md` before implementation.
+- Read related ADRs before changing interfaces or persistence semantics.
+
+## Commands
+- Install: `uv sync --all-extras --dev`
+- Lint: `uv run ruff check .`
+- Format check: `uv run ruff format --check .`
+- Type check: `uv run mypy src tests`
+- Test: `uv run pytest`
+
+## Rules
+- Preserve user changes and inspect the working tree before edits.
+- Keep provider-specific types in infrastructure adapters.
+- Never bypass Policy for a tool call.
+- Add regression tests for bug fixes.
+- Do not claim tests passed unless you ran them.
+- Write an ADR before changing a core contract, security boundary, or resume semantics.
+```
+
+项目选择其他类型检查器或命令后，应同步更新该模板，避免文档与实际 CI 不一致。

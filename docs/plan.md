@@ -1,0 +1,239 @@
+# Reliable Agent Runtime 开发计划
+
+> 状态：v0.1（2026-11-11 与维护者讨论后定稿）
+> 上游 SSOT：[engineering-spec.md](./engineering-spec.md)
+> 生效顺序：`engineering-spec.md` → `docs/adr/*`（对规范的解释与补充）→ 本文档（排期与工单）
+
+本文档只回答三个问题：**这轮做到哪、按什么顺序做、每个工单怎么算完成**。
+需求本身以工程规范为准，本文不复述规范内容。
+
+---
+
+## 1. 本轮已确认的决策
+
+| 编号 | 议题 | 决策 | 记录位置 |
+|---|---|---|---|
+| D1 | 范围承诺 | M1–M4 为交付目标；M5/M6 标记为 stretch，不进入本次承诺 | 本文 §2 |
+| D2 | M1 真实 Provider | OpenAI-compatible Chat Completions（一套适配器覆盖 OpenAI / DeepSeek / OpenRouter） | ADR-0003 |
+| D3 | 边界校验栈 | Pydantic v2（工具参数与配置的唯一来源）+ mypy | ADR-0003 |
+| D4 | 仓库形态 | GitHub **私有**仓库起步，达到 M4 且文档自洽后再评估转公开 | 本文 §4.1 |
+| D5 | 分层与 Protocol 归属 | Protocol 在 `domain`，实现在 `application` / `infrastructure` | ADR-0001 |
+| D6 | 持久化事务语义 | `save` + `append_event` 收敛为单次 `commit(state, expected_version, events)` | ADR-0002 |
+| D7 | 审批时序 | M2 审批为**进程内挂起**；可持久化审批与跨进程恢复归 M4 | ADR-0002 |
+| D8 | 流式 | M1–M2 不实现 `stream()`；接口保留但显式 `NotImplementedError` | ADR-0003 |
+| D9 | token 估算 | 启发式估算器（`heuristic-v1`）为默认实现，可替换；M1–M3 不引入 tiktoken | ADR-0003 |
+
+## 2. 范围承诺
+
+```text
+本次承诺（必须完成）
+  M1 ──▶ M2 ──▶ M3 ──▶ M4
+  闭环   可靠工具   上下文   恢复与可观测
+
+明确 stretch（有真实需求再开）
+  M5 Coding Agent 闭环
+  M6 Skills / MCP / Subagent / 发布
+```
+
+理由：M1–M4 是"Runtime 为什么可靠"的完整论证链（可运行 → 边界受控 → 上下文不失忆 → 崩溃可恢复）。
+M5 是**应用层**能力，它依赖 M1–M4 的契约稳定；M6 是**扩展面**能力，对本项目的学习目标边际收益最低。
+按规范 §3.1，先把窄而完整的闭环做扎实，再谈扩展。
+
+**闸门规则**（除规范 §20 的里程碑退出条件外，额外硬约束）：
+
+1. 任何新抽象必须能指向一条验收标准或一个已记录的失败模式，否则不开工。
+2. 沙箱不可用时必须显式失败或按配置降级并写事件，禁止静默伪装已隔离。
+3. benchmark 在 M1–M3 保持"YAML case + 脚本 runner"，禁止提前框架化。
+4. 未跑通的测试不得写入工单完成记录。
+
+## 3. M1：最小可运行 Runtime
+
+### 3.1 前置环境事实（2026-11-11 实测）
+
+| 依赖 | 状态 | 处理 |
+|---|---|---|
+| git | 2.50.1 ✅ | — |
+| gh | 2.103.2 ✅ | 可建私有仓库 |
+| uv | **缺失** ❌ | T1 待决，见 §3.4 |
+| Python | 3.14.7（无 3.12/3.13） | 若装 uv，用 `uv python install 3.13` 建受管解释器；否则用 `python3 -m venv` |
+
+### 3.2 工单列表
+
+依赖关系：`T1 → T2 → {T3, T5} → T4 → {T6, T7} → T8 → T9`。
+T5 与 T3 可并行；T7 只依赖 T3。
+
+| # | 工单 | 核心交付 | 对 M1 验收的贡献 |
+|---|---|---|---|
+| T1 | 仓库脚手架与 CI | 工具链、目录、lockfile、`AGENTS.md`、CI | 验收第 5 条 |
+| T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 |
+| T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 |
+| T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消 | 验收第 2、3 条 |
+| T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 |
+| T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 |
+| T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 |
+| T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 |
+| T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — |
+
+### 3.3 工单详情
+
+#### T1 仓库脚手架与 CI
+
+- **目标**：从干净环境一条命令装好依赖、跑通 lint / type check / test。
+- **允许修改**：`pyproject.toml`、`uv.lock`、`.gitignore`、`.env.example`、`.github/workflows/ci.yml`、`tests/conftest.py`、`AGENTS.md`、`README.md`（骨架）
+- **验收**
+  - [ ] `pyproject.toml` 声明 `requires-python = ">=3.12"`，src layout，包名 `reliable_agent`
+  - [ ] ruff（lint + format check）、mypy（strict）、pytest 三者的配置齐备
+  - [ ] 三个命令在本地实际跑通并把输出贴进工单（含一个占位测试）
+  - [ ] `.env.example` 只含键名与说明，不含真实密钥
+  - [ ] CI 在无密钥条件下跑通同一组命令
+- **必须运行**：`ruff check .`、`ruff format --check .`、`mypy src tests`、`pytest`
+- **注意**：本工单不创建任何 `domain/`、`application/` 业务模块，避免空壳。
+
+#### T2 领域类型与错误协议
+
+- **目标**：规范 §5 / §7.2 / §7.3 的实体与错误分类成为可校验的代码。
+- **允许修改**：`src/reliable_agent/domain/*`、`tests/unit/test_domain_*.py`
+- **验收**
+  - [ ] `Message`、`ToolCall`、`ToolResult`、`ToolError`、`ModelRequest`、`ModelResponse`、`Usage`、`RunLimits`、`RuntimeEvent` 具备明确类型与构造期校验
+  - [ ] `RunStatus` 为枚举，且提供合法转换表；非法转换抛领域错误
+  - [ ] `ToolResult.status` 含 `unknown_outcome`（ADR-0002）
+  - [ ] 错误码枚举与规范 §7.3 表格一一对应，并带 `retryable` 默认值
+  - [ ] 时间统一 UTC ISO 8601、ID 统一字符串且唯一（有生成器测试）
+  - [ ] `ToolContext` / `PolicyContext` 按 ADR-0001 定义
+- **必须运行**：`pytest tests/unit/test_domain_*.py`
+- **注意**：本工单不实现校验框架，工具参数校验留 T5。
+
+#### T3 Provider 协议 + FakeProvider + 契约测试
+
+- **目标**：核心测试不联网也能确定性地驱动模型行为。
+- **允许修改**：`src/reliable_agent/domain/protocols.py`（`ModelProvider`）、`src/reliable_agent/infrastructure/providers/fake.py`、`tests/contract/test_model_provider.py`
+- **验收**
+  - [ ] 契约测试套件以"实现工厂"参数化编写，任何 Provider 实现套上即可跑
+  - [ ] FakeProvider 支持：预设响应序列、按步返回工具调用、请求全量录制、注入超时/限流/异常
+  - [ ] 剧本耗尽、响应序列与请求不匹配时给出可诊断错误
+  - [ ] 契约套件对 FakeProvider 全绿，且**不发起任何网络请求**（有断言或自动禁用）
+- **必须运行**：`pytest tests/contract/test_model_provider.py`
+
+#### T4 确定性 AgentLoop
+
+- **目标**：一次性证明"模型—工具—模型—完成"闭环的状态可解释。
+- **允许修改**：`src/reliable_agent/application/agent_loop.py`、`src/reliable_agent/domain/state.py`、`tests/unit/test_agent_loop.py`、`tests/e2e/test_fake_loop.py`
+- **验收**
+  - [ ] 每条 assistant 工具调用对应且仅对应一条同 `tool_call_id` 的工具结果（不变量测试）
+  - [ ] 终止原因可区分：`final_answer` / `max_steps` / `max_tool_calls` / `deadline` / `cancelled` / `failed`
+  - [ ] 每次外部调用前写意图事件、后写结果事件（事件顺序有测试）
+  - [ ] `asyncio.CancelledError` 传播到 Provider 与工具执行，状态落 `CANCELLED`
+  - [ ] 终态后调用 `run()` 被拒绝（不变量 §14.2-2）
+  - [ ] 单条工具失败不中断循环，转为结构化结果交回模型
+- **必须运行**：`pytest tests/unit/test_agent_loop.py tests/e2e/test_fake_loop.py`
+
+#### T5 ToolRegistry + `read_file` / `search_text`
+
+- **目标**：工具边界可校验——错误参数、越界路径、超大输出都有结构化结果。
+- **允许修改**：`src/reliable_agent/application/tool_registry.py`、`src/reliable_agent/infrastructure/tools/{fs.py,search.py}`、`tests/unit/test_tools_*.py`、`tests/integration/test_fs_scope.py`
+- **验收**
+  - [ ] 工具参数以 Pydantic 模型为唯一来源，`input_schema` 由其导出，禁止额外字段
+  - [ ] 工具名校验、重复注册立即失败
+  - [ ] `read_file` 支持行范围，`search_text` 支持 glob 过滤与结果上限
+  - [ ] 路径在 `realpath` 解析后校验读根，拒绝 `..`、绝对路径逃逸、指向根外的符号链接（有测试）
+  - [ ] 输出超过上限时截断并置 `truncated=true`，同时给出 `output_too_large` 的可用提示
+  - [ ] 未知工具返回 `tool_not_found`，不抛异常到循环层
+- **必须运行**：`pytest tests/unit/test_tools_*.py tests/integration/test_fs_scope.py`
+
+#### T6 受限 `run_command`
+
+- **目标**：给 M1 一个受控的命令能力，且**不依赖尚未实现的审批**。
+- **允许修改**：`src/reliable_agent/infrastructure/tools/command.py`、`tests/integration/test_command.py`
+- **验收**
+  - [ ] 只接受参数数组；`shell=True` 路径不存在于代码中
+  - [ ] M1 以**命令白名单 + 工作区 cwd 约束**替代审批（白名单可配置，默认极窄）
+  - [ ] 超时触发后杀死**整个进程组**，测试断言无遗留子进程
+  - [ ] stdout/stderr 合并、按字节上限截断、非零退出码映射为 `execution_failed`
+  - [ ] 子进程环境变量按允许列表传入，不继承完整 `os.environ`
+- **必须运行**：`pytest tests/integration/test_command.py`
+
+#### T7 OpenAI-compatible 适配器
+
+- **目标**：真实供应商接入不影响核心层类型。
+- **允许修改**：`src/reliable_agent/infrastructure/providers/openai_compat.py`、`tests/contract/test_openai_compat.py`、`tests/fixtures/provider/*.json`
+- **验收**
+  - [ ] `Message`/`ToolResult` → chat.completions 请求体映射，工具结果以 `tool` 角色回填
+  - [ ] `tool_calls` 解析为 `ToolCall`；JSON 参数解析失败降级为 `invalid_arguments` 而非崩溃
+  - [ ] `finish_reason` 归一化，`usage` 映射到 `Usage`
+  - [ ] 仅 429 / 5xx / 连接错误可重试，次数与退避有上限且带抖动（ADR-0003）
+  - [ ] 通过 T3 契约套件；单测使用录制 fixture，CI 不联网
+  - [ ] 供应商 SDK 类型不出现在 `infrastructure/providers/` 之外
+- **必须运行**：`pytest tests/contract/test_model_provider.py tests/contract/test_openai_compat.py`
+
+#### T8 CLI + 配置 + E2E + 首个 benchmark case
+
+- **目标**：新环境能安装、能演示、能被复现。
+- **允许修改**：`src/reliable_agent/interfaces/cli.py`、`src/reliable_agent/config.py`、`benchmarks/cases/m1_repo_qa.yaml`、`examples/small_repo/`、`README.md`、`tests/e2e/test_cli.py`
+- **验收**
+  - [ ] 配置经 Pydantic 校验，非法配置给出字段级错误；密钥只从环境变量读取
+  - [ ] `rar ask "<问题>"` 在示例仓库上完成 read/search 并输出答案
+  - [ ] `rar run --fixture <case>` 用 FakeProvider 确定性重放一个 case
+  - [ ] benchmark case 用规范 §15.2 的 YAML 结构，runner 可输出 pass/fail + 证据
+  - [ ] README 的演示命令逐条实跑并贴输出
+- **必须运行**：`pytest tests/e2e/`、`python -m reliable_agent.interfaces.cli ask "..."`（或 console script）
+
+#### T9 规范回写 v0.2
+
+- **目标**：消除 ADR 与规范的表述冲突，让规范重新成为唯一事实源。
+- **允许修改**：`docs/engineering-spec.md`、`CHANGELOG.md`
+- **验收**
+  - [ ] ADR-0001…0003 的决议已反映到规范对应章节，并在章首标注 `见 ADR-NNNN`
+  - [ ] 修正 §7.2 缺 `unknown_outcome`、§6.7 事务矛盾、§6.4 裸 `str` 状态
+  - [ ] 规范顶部状态更新为 `Draft v0.2` 并列出变更点
+- **注意**：只改文档，不改实现。
+
+### 3.4 T1 待决事项（需维护者选择）
+
+- **A. 安装 uv**：`curl -LsSf https://astral.sh/uv/install.sh | sh`，然后用 `uv python install 3.13` 建受管解释器。好处是 lockfile、Python 版本受控、CI 与本地一致。
+- **B. 不用 uv**：`python3 -m venv` + `pip-tools` 锁依赖，Python 固定在 3.14.7。需在 ADR 中记录偏离规范 §11.1 的理由。
+
+默认建议 A。
+
+## 4. M2–M4 概要（每阶段开工前再展开为工单）
+
+### 4.1 M2 可靠工具执行
+
+- 范围收敛为：风险分层 + 进程内审批 + 超时/取消/有限重试 + 错误分类统一 + 故障注入。
+- **容器沙箱降级为可选 extra**；`Sandbox unavailable` 必须显式失败或按配置降级并写事件。
+- 审批绑定 `run_id + tool_call_id + args_digest + scope`，参数变化即失效；**不承诺跨进程恢复**（D7）。
+- 退出条件：规范 §13 M2 的四条验收全部有自动化测试。
+
+### 4.2 M3 Context Engineering
+
+- MVP 只做三件事：工具输出裁剪与 artifact 引用、`AGENTS.md` 分层加载、结构化摘要（含 manifest）。
+- **砍掉"确定性裁剪"阶段**（收益低、规则复杂且难验证），在 ADR 中记录理由。
+- 退出条件：超长会话可在预算内继续；压缩前后任务状态一致性测试通过。
+
+### 4.3 M4 状态恢复与可观测性
+
+- `commit()` 事务、tool claim 去重、run lease 心跳、resume 算法（ADR-0002）、结构化 tracing 与脱敏。
+- 退出条件：规范 §13 M4 的崩溃点全覆盖，且"结果未知的副作用不自动重放"有故障注入测试。
+
+### 4.4 M5 / M6（stretch）
+
+- 触发条件：M4 关闭**且**出现真实使用需求（例如需要在本仓库上跑真实 coding 任务）。
+- 若触发，M5 先做"patch + 测试反馈"最小闭环，M6 只做 Skills，MCP/subagent 视需求再议。
+
+## 5. 风险登记
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| FakeProvider 过度拟合，真实适配器一接就崩 | M1 验收失真 | 契约套件对两个实现共用；T7 必须过 T3 的套件 |
+| M1 无审批的 `run_command` 成为安全洞 | 越权执行 | 白名单 + 禁 shell + cwd 约束，M2 收紧前不对外使用 |
+| 上下文预算缺失导致工具输出撑爆请求 | M1 演示失败 | 硬截断 + `output_too_large`，M3 前不加载大文件 |
+| 审批在 M2/M4 之间的语义不一致 | 数据不一致 | D7 已明确边界，M4 开工前先更新 ADR-0002 |
+| M3 压缩无限膨胀 | 进度失控 | §4.2 的三件事硬边界，超出即开新 ADR |
+| Python 3.14 生态兼容 | 工具链阻塞 | 优先 uv 受管 3.13；若阻塞则在 ADR 记录并固定版本 |
+| 单人节奏下 M3/M4 半途而废 | 项目烂尾 | 每个里程碑独立可交付；M2 结束时项目已可用 |
+
+## 6. 下一步
+
+1. 确认 §3.4 的 T1 前置选择（uv 或 venv）。
+2. 执行 T1，产出可运行的脚手架与 CI。
+3. T1 完成后立即开 T2；T2 评审通过再动 T4（循环是最高风险件）。
+4. 每次工单收尾时更新本文档的状态标记与"实际运行命令"记录。
