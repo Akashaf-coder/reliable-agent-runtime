@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Protocol, runtime_checkable
 
 from reliable_agent.domain.events import RuntimeEvent
+from reliable_agent.domain.messages import ModelEvent, ModelRequest, ModelResponse
 
 
 @runtime_checkable
@@ -30,6 +32,22 @@ class ArtifactStore(Protocol):
     async def put(self, payload: bytes, *, media_type: str = "text/plain") -> str: ...
 
     async def get(self, ref: str) -> bytes: ...
+
+
+@runtime_checkable
+class ModelProvider(Protocol):
+    """把统一请求翻译成供应商调用，再返回供应商无关的响应（规范 §6.1）。
+
+    实现只负责认证、格式转换、超时与解析；不得执行工具、修改会话或决定循环终止。
+    `request_id` 在重试期间保持不变，每次尝试另记 `attempt_id`（tracing）。
+
+    流式按 ADR-0003 §4 延后：实现可以保留该入口但必须显式 `NotImplementedError`，
+    不允许返回空流伪装成"已支持"。
+    """
+
+    async def complete(self, request: ModelRequest) -> ModelResponse: ...
+
+    def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]: ...
 
 
 @runtime_checkable

@@ -67,9 +67,9 @@ T5 与 T3 可并行；T7 只依赖 T3。
 |---|---|---|---|---|
 | T1 | 仓库脚手架与 CI | 工具链、目录、lockfile、`AGENTS.md`、CI | 验收第 5 条 | ✅ 2026-11-11 |
 | T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 | ✅ 2026-11-11 |
-| T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ⬜ 下一个 |
+| T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ✅ 2026-11-11 |
 | T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消、会话互斥 | 验收第 2、3 条 | ⬜ |
-| T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ⬜ |
+| T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ⬜ 下一个 |
 | T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ |
 | T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ⬜ |
 | T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ⬜ |
@@ -170,14 +170,54 @@ $ uv run pytest -q               167 passed in 0.19s
 
 #### T3 Provider 协议 + FakeProvider + 契约测试
 
+**状态：✅ 完成（2026-11-11）**
+
 - **目标**：核心测试不联网也能确定性地驱动模型行为。
 - **允许修改**：`src/reliable_agent/domain/protocols.py`（`ModelProvider`）、`src/reliable_agent/infrastructure/providers/fake.py`、`tests/contract/test_model_provider.py`
 - **验收**
-  - [ ] 契约测试套件以"实现工厂"参数化编写，任何 Provider 实现套上即可跑
-  - [ ] FakeProvider 支持：预设响应序列、按步返回工具调用、请求全量录制、注入超时/限流/异常
-  - [ ] 剧本耗尽、响应序列与请求不匹配时给出可诊断错误
-  - [ ] 契约套件对 FakeProvider 全绿，且**不发起任何网络请求**（有断言或自动禁用）
+  - [x] 契约测试套件以"实现工厂"参数化编写，任何 Provider 实现套上即可跑
+  - [x] FakeProvider 支持：预设响应序列、按步返回工具调用、请求全量录制、注入超时/限流/异常
+  - [x] 剧本耗尽、响应序列与请求不匹配时给出可诊断错误
+  - [x] 契约套件对 FakeProvider 全绿，且**不发起任何网络请求**（有断言或自动禁用）
 - **必须运行**：`pytest tests/contract/test_model_provider.py`
+
+**交付内容**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/protocols.py` | `ModelProvider` 协议（`complete` + `stream`） |
+| `domain/messages.py` | `ModelEvent` / `ModelEventKind`（仅签名占位，见下） |
+| `domain/errors.py` | `ProviderError`（显式 `retryable` 与 `retry_after_seconds`） |
+| `infrastructure/providers/fake.py` | `FakeProvider`、`Step`、`Fault`、诊断错误、三个剧本构造函数 |
+| `tests/contract/harness.py` | `ProviderHarness` 协议 + `fake_harness` + `make_request` |
+| `tests/contract/test_model_provider.py` | 5 条 Provider 契约，模块级参数化 |
+| `tests/unit/test_fake_provider.py` | 16 条剧本/诊断/故障/录制测试 |
+| `tests/conftest.py` | 默认禁止网络（拦 `getaddrinfo` 与 `create_connection`），`network` 标记可豁免 |
+
+**实际执行证据**
+
+```text
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   39 files already formatted
+$ uv run mypy src tests          Success: no issues found in 36 source files
+$ uv run pytest -q               206 passed in 0.17s
+$ uv run pytest -m "not network" -q   205 passed, 1 deselected
+$ uv run pytest tests/contract -v
+  test_returns_text_response[fake] PASSED
+  test_tool_calls_are_well_formed[fake] PASSED
+  test_tool_result_round_trip[fake] PASSED
+  test_usage_is_passed_through[fake] PASSED
+  test_stream_is_deferred_not_faked[fake] PASSED
+```
+
+**实现中的四个决定**
+
+1. **契约以"harness 接受响应序列"表达**：`ProviderHarness.__call__(script) -> ModelProvider`。
+   T7 只需写一个把响应序列映射成 HTTP fixture 的 harness 并加进 `HARNESSES`，五条契约自动覆盖。
+2. **流式显式失败**：`stream()` 抛 `NotImplementedError`，并由契约测试固化——禁止返回空流伪装支持。
+3. **`ModelEvent` 只是签名占位**：字段刻意保持最小（`kind` + `payload`），真实归并语义留给流式 ADR，避免现在猜错形状。
+4. **网络默认禁止**：`tests/conftest.py` 替换 `socket.getaddrinfo` / `socket.create_connection`；
+   两个元测试证明守卫真的生效，`@pytest.mark.network` 可豁免而 CI 用 `-m "not network"` 排除。
 
 #### T4 确定性 AgentLoop
 
@@ -306,13 +346,15 @@ $ uv run pytest -q               167 passed in 0.19s
 
 ## 6. 进度与下一步
 
-当前进度：**T1、T2 完成（2026-11-11）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-领域层 11 个模块、会话守卫与 180 个测试已就位，业务编排尚未开始。
+当前进度：**T1–T3 完成（2026-11-11）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+领域层 11 个模块、会话守卫、Provider 契约与 FakeProvider、206 个测试已就位；业务编排尚未开始。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
 2. ~~执行 T1，产出可运行的脚手架与 CI~~ → 已完成，证据见 §3.3。
 3. ~~T2（领域类型与错误协议）~~ → 已完成，证据见 §3.3。
-4. **下一批：T3（Provider 契约 + FakeProvider）与 T5（ToolRegistry + 只读工具）可并行**；两者合流后再动 T4（循环是最高风险件）。
+4. ~~T3（Provider 契约 + FakeProvider）~~ → 已完成，证据见 §3.3。
+5. **下一工单：T5（ToolRegistry + `read_file` / `search_text`）**。完成后 T4 即可同时拿到"模型返回值"与"工具结果"。
+6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

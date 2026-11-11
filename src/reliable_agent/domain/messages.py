@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final, Literal, get_args
 
@@ -151,3 +152,29 @@ class ModelRequest:
                 raise DomainValidationError("max_output_tokens 必须是 int")
             if self.max_output_tokens <= 0:
                 raise DomainValidationError("max_output_tokens 必须大于 0")
+
+
+class ModelEventKind(StrEnum):
+    """流式事件类型占位。"""
+
+    TEXT_DELTA = "text_delta"
+    TOOL_CALL_DELTA = "tool_call_delta"
+    USAGE = "usage"
+    DONE = "done"
+
+
+@dataclass(frozen=True, slots=True)
+class ModelEvent:
+    """流式事件占位类型。
+
+    ADR-0003 §4 决定 M1–M2 不实现流式，因此这里只定义"能放进协议签名"的最小形状；
+    真正的流式契约（事件序列如何归并成等价 `ModelResponse`）由实现流式时的 ADR 定稿。
+    """
+
+    kind: ModelEventKind
+    payload: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, ModelEventKind):
+            raise DomainValidationError(f"kind 必须是 ModelEventKind，收到 {self.kind!r}")
+        object.__setattr__(self, "payload", _freeze(self.payload))

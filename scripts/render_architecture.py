@@ -154,7 +154,7 @@ bands: list[Band] = [
         label="infrastructure",
         hint="适配器：把外部世界翻译成 domain 协议",
         boxes=(
-            make_box(200, 842, 300, 120, "FakeProvider  (T3)", "剧本 · 录请求\n错误注入", NEXT),
+            make_box(200, 842, 300, 120, "FakeProvider  (T3)", "剧本 · 录请求\n错误注入", DONE),
             make_box(
                 530, 842, 300, 120, "OpenAI-compat  (T7)", "chat.completions\nhttpx，无 SDK", NEXT
             ),
@@ -233,7 +233,7 @@ for label, colors in items:
 
 draw.text(
     (80, legend_y + 44),
-    "当前 167 个单元测试全部通过；T1 工具链、T2 领域层已完成，T3/T5 可并行开工。",
+    "当前 206 个测试通过；T1–T3 已完成（工具链、领域层、Provider 契约与 FakeProvider），T5 工具注册为下一个。",
     fill=MUTED,
     font=box_sub_font,
 )

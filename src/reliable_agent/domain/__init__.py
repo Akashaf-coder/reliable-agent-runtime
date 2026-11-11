@@ -12,9 +12,23 @@ from reliable_agent.domain.context import (
     ToolContext,
     ToolRuntimeConfig,
 )
-from reliable_agent.domain.errors import DomainError, DomainValidationError, ErrorCode, ToolError
+from reliable_agent.domain.errors import (
+    DomainError,
+    DomainValidationError,
+    ErrorCode,
+    ProviderError,
+    ToolError,
+)
 from reliable_agent.domain.events import EventType, RuntimeEvent
-from reliable_agent.domain.messages import Message, ModelRequest, ModelResponse, ToolCall, Usage
+from reliable_agent.domain.messages import (
+    Message,
+    ModelEvent,
+    ModelEventKind,
+    ModelRequest,
+    ModelResponse,
+    ToolCall,
+    Usage,
+)
 from reliable_agent.domain.risk import Risk, SideEffect
 from reliable_agent.domain.state import (
     TERMINAL_STATUSES,
@@ -43,9 +57,12 @@ __all__ = [
     "InvalidStateTransition",
     "LeaseLostError",
     "Message",
+    "ModelEvent",
+    "ModelEventKind",
     "ModelRequest",
     "ModelResponse",
     "PolicyContext",
+    "ProviderError",
     "Risk",
     "RunLimits",
     "RunNotActiveError",

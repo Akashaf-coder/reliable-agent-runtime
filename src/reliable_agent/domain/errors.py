@@ -64,6 +64,34 @@ class DomainValidationError(DomainError, ValueError):
     """构造期校验失败。同时继承 ValueError，调用方可按惯例捕获。"""
 
 
+class ProviderError(DomainError):
+    """模型供应商调用失败。
+
+    重试性由 `retryable` 显式给出，而不是从错误码推断——模型请求在 ADR-0003 §6 被视为
+    幂等，因此 `timeout` 在这里可以是可重试的，与工具侧的保守默认不同。
+    """
+
+    def __init__(
+        self,
+        code: ErrorCode,
+        message: str,
+        *,
+        retryable: bool,
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        if not isinstance(code, ErrorCode):
+            raise DomainValidationError(f"code 必须是 ErrorCode，收到 {code!r}")
+        if not message:
+            raise DomainValidationError("message 不能为空")
+        if retry_after_seconds is not None and retry_after_seconds <= 0:
+            raise DomainValidationError("retry_after_seconds 必须大于 0")
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(f"{code.value}: {message}")
+
+
 @dataclass(frozen=True, slots=True)
 class ToolError:
     """可序列化的工具错误描述。
