@@ -2,9 +2,9 @@
 
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、上下文管理、状态恢复与可观测性。
 
-> **状态：设计阶段（未开始编码）**
-> 当前仓库只有工程规范、决策记录和开发计划，没有任何可运行代码。
-> 里程碑与工单见 [docs/plan.md](docs/plan.md)；当前推进到 M1 的 T1 之前。
+> **状态：M1 / T1 已完成（2026-11-11）**
+> 工具链、CI 与文档体系可用，业务代码（Agent Loop、Provider、工具）尚未开始。
+> 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一个工单是 T2（领域类型与错误协议）。
 
 ## 文档
 
@@ -26,4 +26,15 @@
 
 ## 快速开始
 
-在 T1 工单完成前，本项目**没有可执行命令**。T1 完成后本节会被替换为实际可运行的安装与演示步骤。
+需要 Python 3.12+ 与 [uv](https://docs.astral.sh/uv/)。解释器版本由 `.python-version` 固定为 3.13。
+
+```bash
+uv sync                          # 安装运行时与开发依赖（含 lockfile 校验）
+uv run ruff check .              # lint
+uv run ruff format --check .     # 格式检查
+uv run mypy src tests            # 静态类型检查
+uv run pytest                    # 测试
+```
+
+当前以上五条命令均通过（T1 交付证据见 [docs/plan.md](docs/plan.md) §3.3）。
+`rar` 命令行入口在 T8（CLI 工单）交付后可用。

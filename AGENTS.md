@@ -13,14 +13,12 @@
 
 ## Commands
 
-> 下列命令在 T1（仓库脚手架）完成后生效；在 T1 完成前请不要声称它们已通过。
-
-- Install: `uv sync --all-extras --dev`
+- Install: `uv sync`
 - Lint: `uv run ruff check .`
 - Format check: `uv run ruff format --check .`
 - Type check: `uv run mypy src tests`
 - Test: `uv run pytest`
-- Fast test loop: `uv run pytest -q -m "not integration"`
+- Fast test loop: `uv run pytest -q -m "not integration and not network"`
 
 ## Rules
 

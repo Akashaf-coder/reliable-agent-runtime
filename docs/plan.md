@@ -54,38 +54,64 @@ M5 是**应用层**能力，它依赖 M1–M4 的契约稳定；M6 是**扩展�
 |---|---|---|
 | git | 2.50.1 ✅ | — |
 | gh | 2.103.2 ✅ | 可建私有仓库 |
-| uv | **缺失** ❌ | T1 待决，见 §3.4 |
-| Python | 3.14.7（无 3.12/3.13） | 若装 uv，用 `uv python install 3.13` 建受管解释器；否则用 `python3 -m venv` |
+| uv | 0.13.7 ✅（T1 安装，之前缺失） | 见 §3.4 |
+| Python | 系统 3.14.7；uv 受管 3.13.18 ✅ | 由 `.python-version` 固定在 3.13 |
 
 ### 3.2 工单列表
 
 依赖关系：`T1 → T2 → {T3, T5} → T4 → {T6, T7} → T8 → T9`。
 T5 与 T3 可并行；T7 只依赖 T3。
 
-| # | 工单 | 核心交付 | 对 M1 验收的贡献 |
-|---|---|---|---|
-| T1 | 仓库脚手架与 CI | 工具链、目录、lockfile、`AGENTS.md`、CI | 验收第 5 条 |
-| T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 |
-| T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 |
-| T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消 | 验收第 2、3 条 |
-| T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 |
-| T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 |
-| T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 |
-| T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 |
-| T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — |
+| # | 工单 | 核心交付 | 对 M1 验收的贡献 | 状态 |
+|---|---|---|---|---|
+| T1 | 仓库脚手架与 CI | 工具链、目录、lockfile、`AGENTS.md`、CI | 验收第 5 条 | ✅ 2026-11-11 |
+| T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 | ⬜ 下一个 |
+| T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ⬜ |
+| T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消 | 验收第 2、3 条 | ⬜ |
+| T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ⬜ |
+| T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ |
+| T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ⬜ |
+| T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ⬜ |
+| T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — | ⬜ |
 
 ### 3.3 工单详情
 
 #### T1 仓库脚手架与 CI
 
+**状态：✅ 完成（2026-11-11，commit `b610963`）**
+
 - **目标**：从干净环境一条命令装好依赖、跑通 lint / type check / test。
 - **允许修改**：`pyproject.toml`、`uv.lock`、`.gitignore`、`.env.example`、`.github/workflows/ci.yml`、`tests/conftest.py`、`AGENTS.md`、`README.md`（骨架）
 - **验收**
-  - [ ] `pyproject.toml` 声明 `requires-python = ">=3.12"`，src layout，包名 `reliable_agent`
-  - [ ] ruff（lint + format check）、mypy（strict）、pytest 三者的配置齐备
-  - [ ] 三个命令在本地实际跑通并把输出贴进工单（含一个占位测试）
-  - [ ] `.env.example` 只含键名与说明，不含真实密钥
-  - [ ] CI 在无密钥条件下跑通同一组命令
+  - [x] `pyproject.toml` 声明 `requires-python = ">=3.12"`，src layout，包名 `reliable_agent`
+  - [x] ruff（lint + format check）、mypy（strict）、pytest 三者的配置齐备
+  - [x] 三个命令在本地实际跑通并把输出贴进工单（含一个占位测试）
+  - [x] `.env.example` 只含键名与说明，不含真实密钥
+  - [x] CI 在无密钥条件下跑通同一组命令
+- **实际执行证据**（本地 Python 3.13.18，uv 0.13.7）：
+
+```text
+$ uv sync
+ + httpx==0.28.1  pydantic==2.14.3  mypy==2.4.1  pytest==9.2.0  ruff==0.17.4
+ + reliable-agent==0.1.0 (editable)
+
+$ uv run ruff check .
+All checks passed!
+
+$ uv run ruff format --check .
+4 files already formatted
+
+$ uv run mypy src tests
+Success: no issues found in 2 source files
+
+$ uv run pytest
+3 passed in 0.02s
+```
+
+- **CI 证据**：GitHub Actions run `42973941510`，`completed / success`，18s。
+- **实现中的两处调整**（已写入配置，无需新 ADR）
+  1. `extend-exclude = ["docs"]`：ruff 会格式化 Markdown 内嵌代码块，而 `docs/` 是中文规范原文，不应被工具改写。
+  2. `ignore = ["RUF001"…"RUF003"]`：中文全角标点被判定为"有歧义的 Unicode"，属误报。
 - **必须运行**：`ruff check .`、`ruff format --check .`、`mypy src tests`、`pytest`
 - **注意**：本工单不创建任何 `domain/`、`application/` 业务模块，避免空壳。
 
@@ -187,12 +213,15 @@ T5 与 T3 可并行；T7 只依赖 T3。
   - [ ] 规范顶部状态更新为 `Draft v0.2` 并列出变更点
 - **注意**：只改文档，不改实现。
 
-### 3.4 T1 待决事项（需维护者选择）
+### 3.4 工具链决策（已定，2026-11-11）
 
-- **A. 安装 uv**：`curl -LsSf https://astral.sh/uv/install.sh | sh`，然后用 `uv python install 3.13` 建受管解释器。好处是 lockfile、Python 版本受控、CI 与本地一致。
-- **B. 不用 uv**：`python3 -m venv` + `pip-tools` 锁依赖，Python 固定在 3.14.7。需在 ADR 中记录偏离规范 §11.1 的理由。
+采用**方案 A：安装 uv**。
 
-默认建议 A。
+- uv 0.13.7 安装在 `~/.local/bin`；受管 CPython 3.13.18 安装在 `~/.local/share/uv/python`。
+- 解释器版本由 `.python-version`（`3.13`）+ `[tool.uv] python-preference = "managed"` 双重固定，避免误用系统 3.14.7。
+- `requires-python` 仍为 `>=3.12`，为贡献者保留 3.12 的兼容空间；CI 使用 `uv sync --locked`，本地与 CI 解释器一致。
+- 本机无 Homebrew，因此未采用 `brew install uv`；安装方式记录在此以免后续重复排查。
+- 若要删除受管解释器：`uv python uninstall 3.13`（需网络可用的重建路径见 uv 官方文档）。
 
 ## 4. M2–M4 概要（每阶段开工前再展开为工单）
 
@@ -231,9 +260,13 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | Python 3.14 生态兼容 | 工具链阻塞 | 优先 uv 受管 3.13；若阻塞则在 ADR 记录并固定版本 |
 | 单人节奏下 M3/M4 半途而废 | 项目烂尾 | 每个里程碑独立可交付；M2 结束时项目已可用 |
 
-## 6. 下一步
+## 6. 进度与下一步
 
-1. 确认 §3.4 的 T1 前置选择（uv 或 venv）。
-2. 执行 T1，产出可运行的脚手架与 CI。
-3. T1 完成后立即开 T2；T2 评审通过再动 T4（循环是最高风险件）。
-4. 每次工单收尾时更新本文档的状态标记与"实际运行命令"记录。
+当前进度：**T1 完成（2026-11-11）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+
+1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
+2. ~~执行 T1，产出可运行的脚手架与 CI~~ → 已完成，证据见 §3.3。
+3. **下一工单：T2（领域类型与错误协议）**。只写 `domain/` 与单元测试，不接 Provider、不写循环。
+4. T2 评审通过后再动 T4（循环是最高风险件）；T3 与 T5 可并行。
+5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
+6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。
