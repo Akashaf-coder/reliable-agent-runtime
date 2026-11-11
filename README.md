@@ -2,9 +2,10 @@
 
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、上下文管理、状态恢复与可观测性。
 
-> **状态：M1 / T1 已完成（2026-11-11）**
-> 工具链、CI 与文档体系可用，业务代码（Agent Loop、Provider、工具）尚未开始。
-> 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一个工单是 T2（领域类型与错误协议）。
+> **状态：M1 / T1–T2 已完成（2026-11-11）**
+> 领域层（消息、工具、状态机、事件、错误、上下文）已就位并有 167 个测试；
+> Agent Loop、Provider 与真实工具尚未开始。
+> 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一批是 T3（Provider 契约）与 T5（工具注册）。
 
 ## 文档
 
@@ -36,5 +37,13 @@ uv run mypy src tests            # 静态类型检查
 uv run pytest                    # 测试
 ```
 
-当前以上五条命令均通过（T1 交付证据见 [docs/plan.md](docs/plan.md) §3.3）。
+当前以上五条命令均通过（交付证据见 [docs/plan.md](docs/plan.md) §3.3）。
 `rar` 命令行入口在 T8（CLI 工单）交付后可用。
+
+## 目录
+
+```text
+docs/            工程规范、开发计划、ADR
+src/reliable_agent/domain/   纯领域层（只依赖标准库）
+tests/           单元 / 契约 / 集成 / e2e（当前只有单元与冒烟）
+```

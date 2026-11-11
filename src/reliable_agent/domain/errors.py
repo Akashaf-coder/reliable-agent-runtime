@@ -1,0 +1,103 @@
+"""领域层错误分类与错误值对象。
+
+错误码与工程规范 §7.3 的表格一一对应；新增错误码必须同步规范并走 ADR。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Any, Final
+
+
+class ErrorCode(StrEnum):
+    """标准错误分类（规范 §7.3）。"""
+
+    INVALID_ARGUMENTS = "invalid_arguments"
+    TOOL_NOT_FOUND = "tool_not_found"
+    PERMISSION_DENIED = "permission_denied"
+    APPROVAL_REQUIRED = "approval_required"
+    PATH_OUT_OF_SCOPE = "path_out_of_scope"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+    RATE_LIMITED = "rate_limited"
+    TRANSIENT_FAILURE = "transient_failure"
+    EXECUTION_FAILED = "execution_failed"
+    OUTPUT_TOO_LARGE = "output_too_large"
+    INTERNAL_ERROR = "internal_error"
+
+
+_RETRYABLE_BY_DEFAULT: Final[Mapping[ErrorCode, bool]] = MappingProxyType(
+    {
+        ErrorCode.INVALID_ARGUMENTS: False,
+        ErrorCode.TOOL_NOT_FOUND: False,
+        ErrorCode.PERMISSION_DENIED: False,
+        ErrorCode.APPROVAL_REQUIRED: False,
+        ErrorCode.PATH_OUT_OF_SCOPE: False,
+        ErrorCode.TIMEOUT: False,
+        ErrorCode.CANCELLED: False,
+        ErrorCode.RATE_LIMITED: True,
+        ErrorCode.TRANSIENT_FAILURE: True,
+        ErrorCode.EXECUTION_FAILED: False,
+        ErrorCode.OUTPUT_TOO_LARGE: False,
+        ErrorCode.INTERNAL_ERROR: False,
+    }
+)
+
+
+def default_retryable(code: ErrorCode) -> bool:
+    """返回该错误码的默认可重试性（规范 §7.3 "默认可重试"列）。
+
+    注意：`timeout` 在规范中标注为"视工具而定"，此处保守地默认不可重试，
+    由具体工具显式声明 `retryable=True` 才允许自动重试（规范 §7.4）。
+    """
+    return _RETRYABLE_BY_DEFAULT[code]
+
+
+class DomainError(Exception):
+    """领域层可预期错误的基类。"""
+
+
+class DomainValidationError(DomainError, ValueError):
+    """构造期校验失败。同时继承 ValueError，调用方可按惯例捕获。"""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolError:
+    """可序列化的工具错误描述。
+
+    `details` 只允许放诊断用的结构化数据，不得包含调用栈、密钥或无界输出。
+    """
+
+    code: ErrorCode
+    message: str
+    retryable: bool
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.code, ErrorCode):
+            raise DomainValidationError(f"code 必须是 ErrorCode，收到 {self.code!r}")
+        if not self.message:
+            raise DomainValidationError("message 不能为空")
+        if not isinstance(self.retryable, bool):
+            raise DomainValidationError("retryable 必须是 bool")
+        object.__setattr__(self, "details", MappingProxyType(dict(self.details)))
+
+    @classmethod
+    def of(
+        cls,
+        code: ErrorCode,
+        message: str,
+        *,
+        retryable: bool | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> ToolError:
+        """按错误码创建，默认重试性取自规范表格。"""
+        return cls(
+            code=code,
+            message=message,
+            retryable=default_retryable(code) if retryable is None else retryable,
+            details=dict(details or {}),
+        )

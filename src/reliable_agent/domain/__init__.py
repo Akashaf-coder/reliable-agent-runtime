@@ -1,0 +1,62 @@
+"""领域层：只依赖标准库的纯数据与契约。
+
+依赖方向由 ADR-0001 规定：`domain` 不得 import `application`、`infrastructure`、
+`interfaces`；违反由 `tests/unit/test_domain_purity.py` 拦截。
+"""
+
+from reliable_agent.domain.context import (
+    Approval,
+    CancelToken,
+    PolicyContext,
+    ToolCallRecord,
+    ToolContext,
+    ToolRuntimeConfig,
+)
+from reliable_agent.domain.errors import DomainError, DomainValidationError, ErrorCode, ToolError
+from reliable_agent.domain.events import EventType, RuntimeEvent
+from reliable_agent.domain.messages import Message, ModelRequest, ModelResponse, ToolCall, Usage
+from reliable_agent.domain.risk import Risk, SideEffect
+from reliable_agent.domain.state import (
+    TERMINAL_STATUSES,
+    ConversationState,
+    InvalidStateTransition,
+    RunLimits,
+    RunNotActiveError,
+    RunStatus,
+    ToolCallState,
+    is_transition_allowed,
+)
+from reliable_agent.domain.tools import Tool, ToolResult, ToolResultStatus
+
+__all__ = [
+    "TERMINAL_STATUSES",
+    "Approval",
+    "CancelToken",
+    "ConversationState",
+    "DomainError",
+    "DomainValidationError",
+    "ErrorCode",
+    "EventType",
+    "InvalidStateTransition",
+    "Message",
+    "ModelRequest",
+    "ModelResponse",
+    "PolicyContext",
+    "Risk",
+    "RunLimits",
+    "RunNotActiveError",
+    "RunStatus",
+    "RuntimeEvent",
+    "SideEffect",
+    "Tool",
+    "ToolCall",
+    "ToolCallRecord",
+    "ToolCallState",
+    "ToolContext",
+    "ToolError",
+    "ToolResult",
+    "ToolResultStatus",
+    "ToolRuntimeConfig",
+    "Usage",
+    "is_transition_allowed",
+]

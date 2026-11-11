@@ -65,8 +65,8 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | # | 工单 | 核心交付 | 对 M1 验收的贡献 | 状态 |
 |---|---|---|---|---|
 | T1 | 仓库脚手架与 CI | 工具链、目录、lockfile、`AGENTS.md`、CI | 验收第 5 条 | ✅ 2026-11-11 |
-| T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 | ⬜ 下一个 |
-| T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ⬜ |
+| T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 | ✅ 2026-11-11 |
+| T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ⬜ 下一个 |
 | T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消 | 验收第 2、3 条 | ⬜ |
 | T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ⬜ |
 | T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ |
@@ -117,17 +117,55 @@ $ uv run pytest
 
 #### T2 领域类型与错误协议
 
+**状态：✅ 完成（2026-11-11）**
+
 - **目标**：规范 §5 / §7.2 / §7.3 的实体与错误分类成为可校验的代码。
 - **允许修改**：`src/reliable_agent/domain/*`、`tests/unit/test_domain_*.py`
 - **验收**
-  - [ ] `Message`、`ToolCall`、`ToolResult`、`ToolError`、`ModelRequest`、`ModelResponse`、`Usage`、`RunLimits`、`RuntimeEvent` 具备明确类型与构造期校验
-  - [ ] `RunStatus` 为枚举，且提供合法转换表；非法转换抛领域错误
-  - [ ] `ToolResult.status` 含 `unknown_outcome`（ADR-0002）
-  - [ ] 错误码枚举与规范 §7.3 表格一一对应，并带 `retryable` 默认值
-  - [ ] 时间统一 UTC ISO 8601、ID 统一字符串且唯一（有生成器测试）
-  - [ ] `ToolContext` / `PolicyContext` 按 ADR-0001 定义
+  - [x] `Message`、`ToolCall`、`ToolResult`、`ToolError`、`ModelRequest`、`ModelResponse`、`Usage`、`RunLimits`、`RuntimeEvent` 具备明确类型与构造期校验
+  - [x] `RunStatus` 为枚举，且提供合法转换表；非法转换抛领域错误
+  - [x] `ToolResult.status` 含 `unknown_outcome`（ADR-0002）
+  - [x] 错误码枚举与规范 §7.3 表格一一对应，并带 `retryable` 默认值
+  - [x] 时间统一 UTC ISO 8601、ID 统一字符串且唯一（有生成器测试）
+  - [x] `ToolContext` / `PolicyContext` 按 ADR-0001 定义
 - **必须运行**：`pytest tests/unit/test_domain_*.py`
 - **注意**：本工单不实现校验框架，工具参数校验留 T5。
+
+**交付内容**（`src/reliable_agent/domain/`，11 个模块，约 1080 行）
+
+| 模块 | 内容 |
+|---|---|
+| `ids.py` | `new_id` / `utc_now` / `to_iso` / `parse_iso`，拒绝 naive 时间 |
+| `errors.py` | `ErrorCode`（12 项与 §7.3 对齐）、`ToolError`、`DomainError`、`DomainValidationError` |
+| `messages.py` | `Message`、`ToolCall`、`Usage`、`ModelResponse`、`ModelRequest` |
+| `risk.py` | `Risk`、`SideEffect`（静态声明，动态判定留给 M2） |
+| `state.py` | `RunStatus` 转换表、`RunLimits`、`ConversationState`、`ToolCallState`、`InvalidStateTransition`、`RunNotActiveError` |
+| `events.py` | `EventType`（16 项）、`RuntimeEvent` |
+| `digest.py` | `canonical_json` / `stable_digest`（审批绑定用的稳定参数摘要） |
+| `protocols.py` | `EventSink`、`ArtifactStore` |
+| `context.py` | `ToolContext`、`PolicyContext`、`CancelToken`、`Approval`、`ToolCallRecord`、`ToolRuntimeConfig` |
+| `tools.py` | `ToolResult`（含不变量）、`ToolResultStatus`、`Tool` Protocol |
+
+**实际执行证据**
+
+```text
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   26 files already formatted
+$ uv run mypy src tests          Success: no issues found in 24 source files
+$ uv run pytest -q               167 passed in 0.19s
+```
+
+测试分布：`test_domain_state.py` 62、`test_domain_messages.py` 20、`test_domain_tools.py` 20、
+`test_domain_errors.py` 19、`test_domain_context.py` 15、`test_domain_ids.py` 15、
+`test_domain_events.py` 10、`test_domain_purity.py` 3、`test_smoke.py` 3。
+
+**T2 中收敛的语义**（T9 回写规范时需要确认）
+
+1. `WAITING_APPROVAL` 不能直接 `COMPLETED`，必须先 `resolve_approval()` 回到 `RUNNING`；只能被失败/取消直接终止。已由 `test_waiting_approval_cannot_complete_directly` 固化。
+2. `timeout` 的默认可重试性取 `False`（规范 §7.3 写"视工具而定"），允许工具在 `ToolError.of(..., retryable=True)` 中显式放开。
+3. `role != "tool"` 的消息禁止携带 `tool_call_id`，比规范更严格，用于在构造期就发现配对错误。
+4. `DomainValidationError` 同时继承 `DomainError` 与 `ValueError`，调用方可按常规方式捕获。
+5. 转换表测试中的 oracle 在测试文件里独立重写一遍，而不是 import 实现的常量——避免"实现改了测试跟着改"。
 
 #### T3 Provider 协议 + FakeProvider + 契约测试
 
@@ -262,11 +300,12 @@ $ uv run pytest
 
 ## 6. 进度与下一步
 
-当前进度：**T1 完成（2026-11-11）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+当前进度：**T1、T2 完成（2026-11-11）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+领域层 11 个模块与 167 个测试已就位，业务编排尚未开始。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
 2. ~~执行 T1，产出可运行的脚手架与 CI~~ → 已完成，证据见 §3.3。
-3. **下一工单：T2（领域类型与错误协议）**。只写 `domain/` 与单元测试，不接 Provider、不写循环。
-4. T2 评审通过后再动 T4（循环是最高风险件）；T3 与 T5 可并行。
+3. ~~T2（领域类型与错误协议）~~ → 已完成，证据见 §3.3。
+4. **下一批：T3（Provider 契约 + FakeProvider）与 T5（ToolRegistry + 只读工具）可并行**；两者合流后再动 T4（循环是最高风险件）。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

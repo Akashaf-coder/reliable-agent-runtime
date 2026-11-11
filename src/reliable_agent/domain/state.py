@@ -1,0 +1,243 @@
+"""会话与运行状态、运行限制、工具调用记录状态机。
+
+状态转换表见 ADR-0002：终态不可重新进入 RUNNING；`RUNNING -> RUNNING` 与
+`WAITING_APPROVAL -> WAITING_APPROVAL` 是显式允许的自反转换（resume 与再次等待审批）。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, Final, Self
+
+from reliable_agent.domain.errors import DomainError, DomainValidationError
+from reliable_agent.domain.messages import Message
+
+
+class RunStatus(StrEnum):
+    """一次运行的状态（规范 §6.2）。"""
+
+    CREATED = "CREATED"
+    RUNNING = "RUNNING"
+    WAITING_APPROVAL = "WAITING_APPROVAL"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+TERMINAL_STATUSES: Final[frozenset[RunStatus]] = frozenset(
+    {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
+)
+
+_ALLOWED_TRANSITIONS: Final[Mapping[RunStatus, frozenset[RunStatus]]] = {
+    RunStatus.CREATED: frozenset({RunStatus.RUNNING, RunStatus.CANCELLED}),
+    RunStatus.RUNNING: frozenset(
+        {
+            RunStatus.RUNNING,  # 崩溃恢复后的原地 resume
+            RunStatus.WAITING_APPROVAL,
+            RunStatus.COMPLETED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }
+    ),
+    RunStatus.WAITING_APPROVAL: frozenset(
+        {
+            RunStatus.WAITING_APPROVAL,  # 多个待审批调用依次排队
+            RunStatus.RUNNING,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }
+    ),
+    RunStatus.COMPLETED: frozenset(),
+    RunStatus.FAILED: frozenset(),
+    RunStatus.CANCELLED: frozenset(),
+}
+
+
+def is_transition_allowed(current: RunStatus, target: RunStatus) -> bool:
+    """按 ADR-0002 的转换表判断是否合法。"""
+    return target in _ALLOWED_TRANSITIONS[current]
+
+
+class ToolCallState(StrEnum):
+    """工具调用状态（规范 §10.2）。"""
+
+    PROPOSED = "PROPOSED"
+    APPROVAL_PENDING = "APPROVAL_PENDING"
+    APPROVED = "APPROVED"
+    CLAIMED = "CLAIMED"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+    UNKNOWN_OUTCOME = "UNKNOWN_OUTCOME"
+
+
+class InvalidStateTransition(DomainError):
+    """试图执行转换表之外的转换。"""
+
+    def __init__(self, current: RunStatus, target: RunStatus) -> None:
+        self.current = current
+        self.target = target
+        super().__init__(f"非法状态转换: {current} -> {target}")
+
+
+class RunNotActiveError(DomainError):
+    """运行未处于允许该操作的状态（例如终态后又追加消息）。"""
+
+    def __init__(self, status: RunStatus, operation: str) -> None:
+        self.status = status
+        self.operation = operation
+        super().__init__(f"运行处于 {status}，不能执行 {operation}")
+
+
+@dataclass(frozen=True, slots=True)
+class RunLimits:
+    """单次运行的硬限制（规范 §6.2）。
+
+    `max_steps` 必须为正；`deadline_seconds` 与 `max_tool_calls` 为 None 表示不限制。
+    """
+
+    max_steps: int
+    deadline_seconds: float | None = None
+    max_tool_calls: int | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.max_steps, bool) or not isinstance(self.max_steps, int):
+            raise DomainValidationError("max_steps 必须是 int")
+        if self.max_steps <= 0:
+            raise DomainValidationError("max_steps 必须大于 0")
+        if self.deadline_seconds is not None:
+            if not isinstance(self.deadline_seconds, (int, float)) or isinstance(
+                self.deadline_seconds, bool
+            ):
+                raise DomainValidationError("deadline_seconds 必须是数字")
+            if self.deadline_seconds <= 0:
+                raise DomainValidationError("deadline_seconds 必须大于 0")
+        if self.max_tool_calls is not None:
+            if isinstance(self.max_tool_calls, bool) or not isinstance(self.max_tool_calls, int):
+                raise DomainValidationError("max_tool_calls 必须是 int")
+            if self.max_tool_calls <= 0:
+                raise DomainValidationError("max_tool_calls 必须大于 0")
+
+
+@dataclass(slots=True)
+class ConversationState:
+    """会话与运行的权威内存视图（规范 §6.4）。
+
+    关键状态只能通过命名方法改变；字段本身可读，但直接赋值不受支持。
+    """
+
+    conversation_id: str
+    run_id: str
+    status: RunStatus = RunStatus.CREATED
+    messages: list[Message] = field(default_factory=list)
+    step: int = 0
+    pending_approval: str | None = None
+    summary: str | None = None
+    facts: dict[str, Any] = field(default_factory=dict)
+    version: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.conversation_id:
+            raise DomainValidationError("conversation_id 不能为空")
+        if not self.run_id:
+            raise DomainValidationError("run_id 不能为空")
+        if not isinstance(self.status, RunStatus):
+            raise DomainValidationError(f"status 必须是 RunStatus，收到 {self.status!r}")
+        if self.step < 0:
+            raise DomainValidationError("step 不能为负")
+        if self.version < 0:
+            raise DomainValidationError("version 不能为负")
+
+    # ---- 查询 -------------------------------------------------------------
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.status in TERMINAL_STATUSES
+
+    # ---- 状态迁移 ---------------------------------------------------------
+
+    def start(self) -> None:
+        """CREATED -> RUNNING。"""
+        self._transition(RunStatus.RUNNING)
+
+    def resume(self) -> None:
+        """崩溃恢复后的原地重入（RUNNING -> RUNNING），见 ADR-0002 §5。"""
+        if self.status is not RunStatus.RUNNING:
+            raise InvalidStateTransition(self.status, RunStatus.RUNNING)
+        self._transition(RunStatus.RUNNING)
+
+    def wait_for_approval(self, approval_id: str) -> None:
+        """进入/保持在等待审批状态，并记录当前待审批调用。"""
+        if not approval_id:
+            raise DomainValidationError("approval_id 不能为空")
+        self._transition(RunStatus.WAITING_APPROVAL)
+        self.pending_approval = approval_id
+
+    def resolve_approval(self) -> None:
+        """审批完成（通过或拒绝由调用方决定后续动作），回到 RUNNING。"""
+        self._transition(RunStatus.RUNNING)
+        self.pending_approval = None
+
+    def complete(self, summary: str | None = None) -> None:
+        self._transition(RunStatus.COMPLETED)
+        self.pending_approval = None
+        if summary is not None:
+            self.summary = summary
+
+    def fail(self) -> None:
+        self._transition(RunStatus.FAILED)
+        self.pending_approval = None
+
+    def cancel(self) -> None:
+        self._transition(RunStatus.CANCELLED)
+        self.pending_approval = None
+
+    def _transition(self, target: RunStatus) -> None:
+        if not is_transition_allowed(self.status, target):
+            raise InvalidStateTransition(self.status, target)
+        self.status = target
+
+    # ---- 内容变更 ---------------------------------------------------------
+
+    def begin_step(self) -> int:
+        """开始新一步并返回步号（从 1 开始计数）。"""
+        if self.status is not RunStatus.RUNNING:
+            raise RunNotActiveError(self.status, "begin_step")
+        self.step += 1
+        return self.step
+
+    def append_message(self, message: Message) -> None:
+        """追加一条消息；终态运行不可再产生消息（规范 §14.2 不变量 2）。"""
+        if self.is_terminal:
+            raise RunNotActiveError(self.status, "append_message")
+        if not isinstance(message, Message):
+            raise DomainValidationError(f"期望 Message，收到 {type(message).__name__}")
+        self.messages.append(message)
+
+    def record_fact(self, key: str, value: Any) -> None:
+        """记录一个可序列化的事实（规范 §6.4：facts 只存重建运行所需的结构化数据）。"""
+        if not key:
+            raise DomainValidationError("fact key 不能为空")
+        try:
+            json.dumps(value, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise DomainValidationError(f"fact {key!r} 不可 JSON 序列化") from exc
+        self.facts[key] = value
+
+    def to_snapshot(self) -> Self:
+        """返回浅拷贝，供后续持久化使用（同一对象语义，不复制消息内容）。"""
+        return type(self)(
+            conversation_id=self.conversation_id,
+            run_id=self.run_id,
+            status=self.status,
+            messages=list(self.messages),
+            step=self.step,
+            pending_approval=self.pending_approval,
+            summary=self.summary,
+            facts=dict(self.facts),
+            version=self.version,
+        )
