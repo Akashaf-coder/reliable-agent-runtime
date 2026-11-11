@@ -12,6 +12,7 @@
 | 文档 | 内容 |
 |---|---|
 | [docs/engineering-spec.md](docs/engineering-spec.md) | 工程规范（需求、契约、验收的单一事实源） |
+| [docs/architecture.md](docs/architecture.md) | 分层架构、运行时序、状态机、需求分解矩阵 |
 | [docs/plan.md](docs/plan.md) | 里程碑范围承诺、M1 工单拆分、风险登记 |
 | [docs/adr/0001](docs/adr/0001-core-boundaries.md) | 分层、Protocol 归属、`ToolContext` / `PolicyContext` |
 | [docs/adr/0002](docs/adr/0002-persistence-and-resume.md) | 状态机、`commit` 事务语义、副作用恢复 |

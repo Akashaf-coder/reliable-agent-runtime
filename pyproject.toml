@@ -52,6 +52,10 @@ ignore = [
     "RUF003",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# 渲染脚本里是版面数据（坐标 + 文案），拆行会破坏"一行一个盒子"的可读性。
+"scripts/*" = ["E501"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["reliable_agent"]
 
