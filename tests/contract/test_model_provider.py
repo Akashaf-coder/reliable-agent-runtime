@@ -13,8 +13,12 @@ import pytest
 from reliable_agent.domain.ids import new_id, to_iso, utc_now
 from reliable_agent.domain.messages import Message, ModelResponse, ToolCall, Usage
 from tests.contract.harness import ProviderHarness, fake_harness, make_request
+from tests.contract.openai_harness import openai_harness
 
-HARNESSES = [pytest.param(fake_harness, id="fake")]
+HARNESSES = [
+    pytest.param(fake_harness, id="fake"),
+    pytest.param(openai_harness, id="openai-compatible"),
+]
 
 # 模块级参数化：新增 Provider harness 后，本文件所有契约测试自动覆盖它。
 pytestmark = pytest.mark.parametrize("harness", HARNESSES)

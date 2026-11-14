@@ -2,10 +2,10 @@
 
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、上下文管理、状态恢复与可观测性。
 
-> **状态：M1 / T1–T5 已完成（2026-11-14）**
-> 闭环已打通：领域层、会话守卫、Provider 契约、只读工具、策略门控与确定性循环，326 个测试；
+> **状态：M1 / T1–T5、T7 已完成（2026-11-15）**
+> 闭环已打通，并接上真实 Provider 适配器：356 个测试；
 > Agent Loop、Provider 与真实工具尚未开始。
-> 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一个工单是 T7（OpenAI-compatible 适配器）。
+> 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一个工单是 T8（CLI + 配置 + benchmark 种子）。
 
 ## 文档
 

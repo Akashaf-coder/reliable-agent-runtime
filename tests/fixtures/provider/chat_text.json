@@ -1,0 +1,14 @@
+{
+  "id": "chatcmpl-rec-001",
+  "object": "chat.completion",
+  "created": 1763200000,
+  "model": "gpt-test",
+  "choices": [
+    {
+      "index": 0,
+      "message": { "role": "assistant", "content": "配置文件有三个键。" },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": { "prompt_tokens": 42, "completion_tokens": 11, "total_tokens": 53 }
+}

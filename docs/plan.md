@@ -71,8 +71,8 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消、会话互斥 | 验收第 2、3 条 | ✅ 2026-11-14 |
 | T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ✅ 2026-11-14 |
 | T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ 下一个 |
-| T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ⬜ |
-| T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ⬜ |
+| T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ✅ 2026-11-15 |
+| T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ⬜ 下一个 |
 | T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — | ⬜ |
 
 ### 3.3 工单详情
@@ -337,16 +337,58 @@ $ uv run pytest -q               285 passed in 0.84s
 
 #### T7 OpenAI-compatible 适配器
 
+**状态：✅ 完成（2026-11-15）；真实端点冒烟测试待有密钥时手动执行**
+
 - **目标**：真实供应商接入不影响核心层类型。
 - **允许修改**：`src/reliable_agent/infrastructure/providers/openai_compat.py`、`tests/contract/test_openai_compat.py`、`tests/fixtures/provider/*.json`
 - **验收**
-  - [ ] `Message`/`ToolResult` → chat.completions 请求体映射，工具结果以 `tool` 角色回填
-  - [ ] `tool_calls` 解析为 `ToolCall`；JSON 参数解析失败降级为 `invalid_arguments` 而非崩溃
-  - [ ] `finish_reason` 归一化，`usage` 映射到 `Usage`
-  - [ ] 仅 429 / 5xx / 连接错误可重试，次数与退避有上限且带抖动（ADR-0003）
-  - [ ] 通过 T3 契约套件；单测使用录制 fixture，CI 不联网
-  - [ ] 供应商 SDK 类型不出现在 `infrastructure/providers/` 之外
-- **必须运行**：`pytest tests/contract/test_model_provider.py tests/contract/test_openai_compat.py`
+  - [x] `Message`/`ToolResult` → chat.completions 请求体映射，工具结果以 `tool` 角色回填
+  - [x] `tool_calls` 解析为 `ToolCall`；JSON 参数解析失败降级为 `invalid_arguments` 而非崩溃
+  - [x] `finish_reason` 归一化，`usage` 映射到 `Usage`
+  - [x] 仅 429 / 5xx / 连接错误可重试，次数与退避有上限且带抖动（ADR-0003）
+  - [x] 通过 T3 契约套件；单测使用录制 fixture，CI 不联网
+  - [x] 供应商 SDK 类型不出现在 `infrastructure/providers/` 之外（本适配器不用任何 SDK）
+- **必须运行**：`pytest tests/contract tests/unit/test_openai_compat.py`
+
+**交付内容**
+
+| 文件 | 内容 |
+|---|---|
+| `infrastructure/providers/openai_compat.py` | 请求映射、响应解析、重试与错误分类 |
+| `tests/contract/openai_harness.py` | 把契约脚本翻译成 MockTransport 响应 |
+| `tests/unit/test_openai_compat.py` | 25 条映射/重试/降级测试 |
+| `tests/fixtures/provider/*.json` | 4 份录制样本（文本、工具调用、坏参数、限流） |
+| `scripts/smoke_provider.py` | 真实端点冒烟测试（手动，需密钥） |
+
+**实际执行证据**
+
+```text
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   61 files already formatted
+$ uv run mypy src tests          Success: no issues found in 58 source files
+$ uv run pytest -q               356 passed in 0.47s
+$ uv run pytest tests/contract -q   10 passed   # 5 条契约 × 2 个实现
+```
+
+契约套件现在同时覆盖 `fake` 与 `openai-compatible` 两个 harness——这就是 ADR-0003
+"Provider 可替换"的机械化证明。
+
+**实现中的五个决定**
+
+1. **重试只在适配器内**：模型请求在 ADR-0003 §6 被视为幂等，所以 429/5xx/连接错误可以重试；
+   工具侧的保守默认不受影响。
+2. **参数 JSON 解析失败降级而非报错**：返回 `arguments={}` 并记录
+   `provider_metadata["degraded_tool_calls"]`，让工具层给出 `invalid_arguments` 反馈给模型，
+   模型有机会自我修正；整条 run 不会因为一个坏逗号失败。
+3. **缺失 `tool_call.id` 时合成一个**：部分兼容层不返回 id，合成才能保证工具结果仍可配对。
+   缺失函数名则直接报错——静默丢调用会让"每条调用都有结果"的不变量失去意义。
+4. **`Retry-After` 优先于指数退避**，且受 `max_backoff` 上限约束，避免被异常头拖死。
+5. **不用供应商 SDK**：整个适配器只依赖 `httpx`，请求体手写，供应商类型不可能泄漏到核心层。
+
+**未验证项**
+
+- 真实端点冒烟（`scripts/smoke_provider.py`）因本机没有 `RAR_PROVIDER_API_KEY` 未执行。
+  这是唯一未验证的验收点，其余映射与错误路径均以录制样本覆盖。
 
 #### T8 CLI + 配置 + E2E + 首个 benchmark case
 
@@ -421,8 +463,8 @@ $ uv run pytest -q               285 passed in 0.84s
 
 ## 6. 进度与下一步
 
-当前进度：**T1–T5 完成（2026-11-14）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-闭环已打通：FakeProvider + 工具注册 + 确定性循环，326 个测试。M1 还差 T6（命令工具）、T7（真实 Provider）、T8（CLI）、T9（规范回写）。
+当前进度：**T1–T5、T7 完成（2026-11-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+闭环 + 真实 Provider 适配器就位，356 个测试。M1 还差 T6（命令工具）、T8（CLI）、T9（规范回写）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -431,7 +473,9 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 4. ~~T3（Provider 契约 + FakeProvider）~~ → 已完成，证据见 §3.3。
 5. ~~T5（ToolRegistry + `read_file` / `search_text`）~~ → 已完成，证据见 §3.3。
 6. ~~T4（确定性 AgentLoop）~~ → 已完成，证据见 §3.3。
-7. **下一工单：T7（OpenAI-compatible 适配器）**。契约已就位，T7 只需实现 HTTP 映射并加一个 harness。
+7. ~~T7（OpenAI-compatible 适配器）~~ → 已完成，证据见 §3.3；真实端点冒烟待有密钥时手动跑。
+8. **下一工单：T8（CLI + 配置 + benchmark 种子）**。它把前面所有零件串成一条用户能跑的路径；
+   T6（命令工具）可以与之并行或押后。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

@@ -158,7 +158,7 @@ bands: list[Band] = [
         boxes=(
             make_box(200, 842, 222, 120, "FakeProvider  (T3)", "剧本 · 录请求\n错误注入", DONE),
             make_box(
-                446, 842, 222, 120, "OpenAI-compat  (T7)", "chat.completions\nhttpx，无 SDK", PLAN
+                446, 842, 222, 120, "OpenAI-compat  (T7)", "chat.completions\nhttpx，无 SDK", DONE
             ),
             make_box(692, 842, 222, 120, "只读工具  (T5)", "read_file\nsearch_text", DONE),
             make_box(938, 842, 222, 120, "命令工具  (T6)", "run_command\n白名单 + 超时", NEXT),
@@ -234,7 +234,7 @@ for label, colors in items:
 
 draw.text(
     (80, legend_y + 44),
-    "当前 326 个测试通过；T1–T5 已完成，闭环打通（FakeProvider → 工具 → 循环）。T7 真实 Provider 适配器为下一个。",
+    "当前 356 个测试通过；T1–T5、T7 已完成，闭环 + 真实 Provider 适配器就位。T8 CLI 为下一个。",
     fill=MUTED,
     font=box_sub_font,
 )
