@@ -33,13 +33,16 @@ from reliable_agent.domain.policy import PolicyDecision, PolicyReason, PolicyRes
 from reliable_agent.domain.risk import Risk, SideEffect
 from reliable_agent.domain.state import (
     TERMINAL_STATUSES,
+    TERMINATION_TO_STATUS,
     ConversationBusyError,
     ConversationState,
     InvalidStateTransition,
     LeaseLostError,
     RunLimits,
     RunNotActiveError,
+    RunResult,
     RunStatus,
+    RunTermination,
     ToolCallState,
     is_transition_allowed,
 )
@@ -47,6 +50,7 @@ from reliable_agent.domain.tools import Tool, ToolFailure, ToolResult, ToolResul
 
 __all__ = [
     "TERMINAL_STATUSES",
+    "TERMINATION_TO_STATUS",
     "Approval",
     "CancelToken",
     "ConversationBusyError",
@@ -70,7 +74,9 @@ __all__ = [
     "Risk",
     "RunLimits",
     "RunNotActiveError",
+    "RunResult",
     "RunStatus",
+    "RunTermination",
     "RuntimeEvent",
     "SideEffect",
     "Tool",

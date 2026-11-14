@@ -68,7 +68,7 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | T1 | 仓库脚手架与 CI | 工具链、目录、lockfile、`AGENTS.md`、CI | 验收第 5 条 | ✅ 2026-11-11 |
 | T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 | ✅ 2026-11-11 |
 | T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ✅ 2026-11-11 |
-| T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消、会话互斥 | 验收第 2、3 条 | ⬜ |
+| T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消、会话互斥 | 验收第 2、3 条 | ✅ 2026-11-14 |
 | T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ✅ 2026-11-14 |
 | T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ 下一个 |
 | T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ⬜ |
@@ -221,19 +221,57 @@ $ uv run pytest tests/contract -v
 
 #### T4 确定性 AgentLoop
 
+**状态：✅ 完成（2026-11-14）**
+
 - **目标**：一次性证明"模型—工具—模型—完成"闭环的状态可解释。
 - **允许修改**：`src/reliable_agent/application/agent_loop.py`、`src/reliable_agent/domain/state.py`、`tests/unit/test_agent_loop.py`、`tests/e2e/test_fake_loop.py`
 - **前置**：`application/conversation_guard.py` 已实现（ADR-0004），T4 只需注入并断言行为
 - **验收**
-  - [ ] 每条 assistant 工具调用对应且仅对应一条同 `tool_call_id` 的工具结果（不变量测试）
-  - [ ] 终止原因可区分：`final_answer` / `max_steps` / `max_tool_calls` / `deadline` / `cancelled` / `failed`
-  - [ ] 每次外部调用前写意图事件、后写结果事件（事件顺序有测试）
-  - [ ] `asyncio.CancelledError` 传播到 Provider 与工具执行，状态落 `CANCELLED`
-  - [ ] 终态后调用 `run()` 被拒绝（不变量 §14.2-2）
-  - [ ] 单条工具失败不中断循环，转为结构化结果交回模型
-  - [ ] 同一会话第二个 `run()` 抛 `ConversationBusyError`；run 结束后租约释放（ADR-0004）
-  - [ ] 不同会话可并行运行，互不阻塞
+  - [x] 每条 assistant 工具调用对应且仅对应一条同 `tool_call_id` 的工具结果（不变量测试）
+  - [x] 终止原因可区分：`final_answer` / `max_steps` / `max_tool_calls` / `deadline` / `cancelled` / `failed`
+  - [x] 每次外部调用前写意图事件、后写结果事件（事件顺序有测试）
+  - [x] `asyncio.CancelledError` 传播到 Provider 与工具执行，状态落 `CANCELLED`
+  - [x] 终态后调用 `run()` 被拒绝（不变量 §14.2-2）
+  - [x] 单条工具失败不中断循环，转为结构化结果交回模型
+  - [x] 同一会话第二个 `run()` 抛 `ConversationBusyError`；run 结束后租约释放（ADR-0004）
+  - [x] 不同会话可并行运行，互不阻塞
 - **必须运行**：`pytest tests/unit/test_agent_loop.py tests/e2e/test_fake_loop.py`
+
+**交付内容**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/state.py` | `RunTermination`、`RunResult`、`LIMIT_REACHED` 状态与 `reach_limit()` |
+| `domain/events.py` | `run.limit_reached` 事件 |
+| `domain/protocols.py` | `ToolRegistry`、`AgentLoop` 协议 |
+| `application/agent_loop.py` | `DefaultAgentLoop`：状态机驱动、预算判定、事件、工具配对 |
+| `application/event_sinks.py` | `NullEventSink`、`InMemoryEventSink` |
+| `tests/unit/test_agent_loop.py` | 23 条循环行为与不变量测试 |
+| `tests/e2e/test_fake_loop.py` | 3 条端到端：真读文件、先搜后读、预算耗尽仍配对 |
+
+**实际执行证据**
+
+```text
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   58 files already formatted
+$ uv run mypy src tests          Success: no issues found in 55 source files
+$ uv run pytest -q               326 passed in 0.60s
+$ uv run pytest -m "not network" -q   325 passed, 1 deselected
+```
+
+**实现中的五个决定**
+
+1. **新增 `LIMIT_REACHED` 终态**（ADR-0005）：预算耗尽既不是成功也不是失败。
+   若混进 `COMPLETED`，监控会把半成品当成品；混进 `FAILED`，失败率统计会被预算噪音污染。
+2. **预算耗尽时补"未执行"结果**（ADR-0005 §4）：达到 `max_tool_calls` 或 `deadline`
+   时，同一条 assistant 消息里未执行的调用会得到 `status=cancelled` 的合成结果，
+   内容明确写"未执行"。既不留下悬空调用，也不假装执行过。
+3. **取消有两套语义**：`CancelToken` 协作式取消（返回 `RunResult(CANCELLED)`）；
+   任务级 `CancelledError` 则先落状态、发事件再原样抛出（保持 asyncio 语义）。
+4. **事件写入失败不影响业务**（规范 §6.8）：`_emit` 兜住异常并记 warning，
+   有专门的测试用"一定抛异常的 sink"验证。
+5. **assistant 消息用 `metadata["tool_calls"]` 记录调用**：不改 `Message` 契约，
+   T7 的适配器靠它重建 OpenAI 的 `assistant.tool_calls` 数组。
 
 #### T5 ToolRegistry + `read_file` / `search_text`
 
@@ -383,8 +421,8 @@ $ uv run pytest -q               285 passed in 0.84s
 
 ## 6. 进度与下一步
 
-当前进度：**T1–T3、T5 完成（2026-11-14）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-领域层、会话守卫、Provider 契约、只读工具与策略门控就位，285 个测试；还差 T4（循环）才能闭环。
+当前进度：**T1–T5 完成（2026-11-14）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+闭环已打通：FakeProvider + 工具注册 + 确定性循环，326 个测试。M1 还差 T6（命令工具）、T7（真实 Provider）、T8（CLI）、T9（规范回写）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -392,7 +430,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 3. ~~T2（领域类型与错误协议）~~ → 已完成，证据见 §3.3。
 4. ~~T3（Provider 契约 + FakeProvider）~~ → 已完成，证据见 §3.3。
 5. ~~T5（ToolRegistry + `read_file` / `search_text`）~~ → 已完成，证据见 §3.3。
-6. **下一工单：T4（确定性 AgentLoop）**。FakeProvider 与工具两端都已就绪，可以把闭环一次打通。
+6. ~~T4（确定性 AgentLoop）~~ → 已完成，证据见 §3.3。
+7. **下一工单：T7（OpenAI-compatible 适配器）**。契约已就位，T7 只需实现 HTTP 映射并加一个 harness。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

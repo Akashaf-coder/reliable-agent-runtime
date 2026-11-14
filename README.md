@@ -2,10 +2,10 @@
 
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、上下文管理、状态恢复与可观测性。
 
-> **状态：M1 / T1–T3、T5 已完成（2026-11-14）**
-> 领域层、会话守卫、Provider 契约、只读工具与策略门控已就位，285 个测试；
+> **状态：M1 / T1–T5 已完成（2026-11-14）**
+> 闭环已打通：领域层、会话守卫、Provider 契约、只读工具、策略门控与确定性循环，326 个测试；
 > Agent Loop、Provider 与真实工具尚未开始。
-> 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一个工单是 T4（确定性 AgentLoop）。
+> 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一个工单是 T7（OpenAI-compatible 适配器）。
 
 ## 文档
 
@@ -18,6 +18,7 @@
 | [docs/adr/0002](docs/adr/0002-persistence-and-resume.md) | 状态机、`commit` 事务语义、副作用恢复 |
 | [docs/adr/0003](docs/adr/0003-provider-and-validation.md) | Provider 选型、Pydantic 单一来源、流式延后、token 估算 |
 | [docs/adr/0004](docs/adr/0004-conversation-concurrency.md) | 会话并发模型：一会话一活跃 run、租约键、fencing |
+| [docs/adr/0005](docs/adr/0005-run-termination.md) | 终止原因与 `LIMIT_REACHED` 终态 |
 | [AGENTS.md](AGENTS.md) | 在本书库工作的 Agent 规则 |
 
 ## 设计要点

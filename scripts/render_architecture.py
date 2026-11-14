@@ -120,9 +120,9 @@ bands: list[Band] = [
                 150,
                 "AgentLoop  (T4)",
                 "状态机 · tool_call_id 配对 · 限制 · 取消",
-                NEXT,
+                DONE,
             ),
-            make_box(830, 402, 290, 150, "Policy  (M2)", "allow / deny /\nrequire_approval", PLAN),
+            make_box(830, 402, 290, 150, "Policy  (T5 静态/M2)", "allow / deny /\nrequire_approval", DONE),
             make_box(1150, 402, 270, 150, "ContextEngine  (M3)", "预算 · 裁剪 · 压缩", PLAN),
         ),
     ),
@@ -232,7 +232,7 @@ for label, colors in items:
 
 draw.text(
     (80, legend_y + 44),
-    "当前 285 个测试通过；T1–T3、T5 已完成（工具链、领域层、Provider 契约、只读工具与策略门控），T6 命令工具为下一个。",
+    "当前 326 个测试通过；T1–T5 已完成，闭环打通（FakeProvider → 工具 → 循环）。T7 真实 Provider 适配器为下一个。",
     fill=MUTED,
     font=box_sub_font,
 )

@@ -7,8 +7,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from collections.abc import AsyncIterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from reliable_agent.domain.events import RuntimeEvent
 from reliable_agent.domain.messages import ModelEvent, ModelRequest, ModelResponse, ToolCall
@@ -16,7 +16,9 @@ from reliable_agent.domain.policy import PolicyResult
 
 if TYPE_CHECKING:
     # context 依赖本模块的 EventSink / ArtifactStore，所以这里只能做类型期导入。
-    from reliable_agent.domain.context import PolicyContext
+    from reliable_agent.domain.context import PolicyContext, ToolContext
+    from reliable_agent.domain.state import ConversationState, RunLimits, RunResult
+    from reliable_agent.domain.tools import Tool, ToolResult
 
 
 @runtime_checkable
@@ -80,3 +82,24 @@ class ConversationGuard(Protocol):
     def assert_held(self, conversation_id: str, holder: str) -> None: ...
 
     async def release(self, conversation_id: str, holder: str) -> None: ...
+
+
+@runtime_checkable
+class ToolRegistry(Protocol):
+    """工具注册与分发（规范 §6.3）。
+
+    对外只暴露 `invoke` 这一个执行入口——策略门控在这里发生，调用方无法绕过。
+    """
+
+    def register(self, tool: Tool) -> None: ...
+
+    def schemas(self) -> Sequence[Mapping[str, Any]]: ...
+
+    async def invoke(self, call: ToolCall, ctx: ToolContext) -> ToolResult: ...
+
+
+@runtime_checkable
+class AgentLoop(Protocol):
+    """驱动状态机，协调上下文、模型、工具、策略与追踪（规范 §6.2）。"""
+
+    async def run(self, state: ConversationState, limits: RunLimits) -> RunResult: ...

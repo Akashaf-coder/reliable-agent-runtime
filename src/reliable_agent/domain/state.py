@@ -12,23 +12,24 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final, Self
 
-from reliable_agent.domain.errors import DomainError, DomainValidationError
+from reliable_agent.domain.errors import DomainError, DomainValidationError, ErrorCode
 from reliable_agent.domain.messages import Message
 
 
 class RunStatus(StrEnum):
-    """一次运行的状态（规范 §6.2）。"""
+    """一次运行的状态（规范 §6.2 + ADR-0005）。"""
 
     CREATED = "CREATED"
     RUNNING = "RUNNING"
     WAITING_APPROVAL = "WAITING_APPROVAL"
     COMPLETED = "COMPLETED"
+    LIMIT_REACHED = "LIMIT_REACHED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
 
 
 TERMINAL_STATUSES: Final[frozenset[RunStatus]] = frozenset(
-    {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
+    {RunStatus.COMPLETED, RunStatus.LIMIT_REACHED, RunStatus.FAILED, RunStatus.CANCELLED}
 )
 
 _ALLOWED_TRANSITIONS: Final[Mapping[RunStatus, frozenset[RunStatus]]] = {
@@ -38,6 +39,7 @@ _ALLOWED_TRANSITIONS: Final[Mapping[RunStatus, frozenset[RunStatus]]] = {
             RunStatus.RUNNING,  # 崩溃恢复后的原地 resume
             RunStatus.WAITING_APPROVAL,
             RunStatus.COMPLETED,
+            RunStatus.LIMIT_REACHED,
             RunStatus.FAILED,
             RunStatus.CANCELLED,
         }
@@ -46,11 +48,13 @@ _ALLOWED_TRANSITIONS: Final[Mapping[RunStatus, frozenset[RunStatus]]] = {
         {
             RunStatus.WAITING_APPROVAL,  # 多个待审批调用依次排队
             RunStatus.RUNNING,
+            RunStatus.LIMIT_REACHED,
             RunStatus.FAILED,
             RunStatus.CANCELLED,
         }
     ),
     RunStatus.COMPLETED: frozenset(),
+    RunStatus.LIMIT_REACHED: frozenset(),
     RunStatus.FAILED: frozenset(),
     RunStatus.CANCELLED: frozenset(),
 }
@@ -206,6 +210,13 @@ class ConversationState:
         if summary is not None:
             self.summary = summary
 
+    def reach_limit(self, summary: str | None = None) -> None:
+        """预算耗尽（ADR-0005）：任务既未完成也不算失败。"""
+        self._transition(RunStatus.LIMIT_REACHED)
+        self.pending_approval = None
+        if summary is not None:
+            self.summary = summary
+
     def fail(self) -> None:
         self._transition(RunStatus.FAILED)
         self.pending_approval = None
@@ -259,3 +270,61 @@ class ConversationState:
             facts=dict(self.facts),
             version=self.version,
         )
+
+
+class RunTermination(StrEnum):
+    """运行为什么结束（规范 §6.2 + ADR-0005）。"""
+
+    FINAL_ANSWER = "final_answer"
+    MAX_STEPS = "max_steps"
+    MAX_TOOL_CALLS = "max_tool_calls"
+    DEADLINE = "deadline"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+TERMINATION_TO_STATUS: Final[Mapping[RunTermination, RunStatus]] = {
+    RunTermination.FINAL_ANSWER: RunStatus.COMPLETED,
+    RunTermination.MAX_STEPS: RunStatus.LIMIT_REACHED,
+    RunTermination.MAX_TOOL_CALLS: RunStatus.LIMIT_REACHED,
+    RunTermination.DEADLINE: RunStatus.LIMIT_REACHED,
+    RunTermination.CANCELLED: RunStatus.CANCELLED,
+    RunTermination.FAILED: RunStatus.FAILED,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    """一次 run 的结果摘要。
+
+    不变量（ADR-0005 §2）：`termination` 唯一决定 `status`；`failed` 当且仅当带 `error_code`。
+    这让"事件、状态、返回结果"三处永远讲同一个故事。
+    """
+
+    run_id: str
+    conversation_id: str
+    termination: RunTermination
+    steps: int
+    tool_calls: int
+    text: str | None = None
+    error_code: ErrorCode | None = None
+    error_message: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.run_id or not self.conversation_id:
+            raise DomainValidationError("run_id / conversation_id 不能为空")
+        if not isinstance(self.termination, RunTermination):
+            raise DomainValidationError(
+                f"termination 必须是 RunTermination，收到 {self.termination!r}"
+            )
+        if self.steps < 0 or self.tool_calls < 0:
+            raise DomainValidationError("steps / tool_calls 不能为负")
+        failed = self.termination is RunTermination.FAILED
+        if failed and self.error_code is None:
+            raise DomainValidationError("termination=failed 必须带 error_code")
+        if not failed and self.error_code is not None:
+            raise DomainValidationError("只有 failed 终止才能带 error_code")
+
+    @property
+    def status(self) -> RunStatus:
+        return TERMINATION_TO_STATUS[self.termination]

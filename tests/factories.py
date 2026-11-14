@@ -96,6 +96,9 @@ def make_state(
     if status is RunStatus.COMPLETED:
         state.complete()
         return state
+    if status is RunStatus.LIMIT_REACHED:
+        state.reach_limit("max_steps")
+        return state
     if status is RunStatus.FAILED:
         state.fail()
         return state

@@ -75,19 +75,23 @@ cancelled / failed`。任何"退出"都必须能映射到其中之一（规范 �
 ### 3.1 运行（T2 已实现，ADR-0002）
 
 ```text
-CREATED ──start──▶ RUNNING ──complete──▶ COMPLETED
+CREATED ──start──▶ RUNNING ──complete────────▶ COMPLETED
    │                  │  ▲
    │                  │  └──resolve_approval──┐
    │                  │                      │
    │                  ├──wait_for_approval──▶ WAITING_APPROVAL
    │                  │   (自反：多个待审批)      │
+   │                  ├──reach_limit────────────┼──▶ LIMIT_REACHED
    │                  ├──fail────────────────────┼──▶ FAILED
    │                  └──cancel──────────────────┴──▶ CANCELLED
    └──cancel──▶ CANCELLED
 
 RUNNING ──resume──▶ RUNNING     # 崩溃后的原地重入，仅此一处自反
-终态：COMPLETED / FAILED / CANCELLED，不可再进入 RUNNING
+终态：COMPLETED / LIMIT_REACHED / FAILED / CANCELLED，不可再进入 RUNNING
 ```
+
+`LIMIT_REACHED` 是 ADR-0005 引入的：预算耗尽既不是成功也不是失败，单独成态才能让
+监控与 M4 的恢复判断不被污染。
 
 两个容易踩的细节：
 
@@ -168,7 +172,7 @@ M4 表设计草案（仅供评审，正式版随 M4 工单定稿）：
 |---|---|---|---|---|
 | A 领域模型 | 实体、状态机、错误、事件、上下文 | M1 | T2 | ✅ |
 | B 模型接入 | Provider 协议、FakeProvider、OpenAI 兼容 | M1 | T3 ✅、T7 | 🟡 |
-| C 循环与状态机 | AgentLoop、终止原因、取消、配对 | M1 | T4 | ⬜ |
+| C 循环与状态机 | AgentLoop、终止原因、取消、配对 | M1 | T4 ✅ | ✅ |
 | D 工具系统 | Registry、只读工具、受限命令、patch | M1/M2/M5 | T5 ✅、T6、(M5) | 🟡 |
 | E 策略与安全 | 风险分层、审批、路径作用域、注入边界 | M2 | M2 工单组 | ⬜ |
 | F 上下文工程 | 预算、裁剪、artifact、摘要压缩 | M1 最小 / M3 | (M1 预算检查) / M3 | ⬜ |
@@ -184,7 +188,7 @@ M4 表设计草案（仅供评审，正式版随 M4 工单定稿）：
 |---|---|---|
 | §5 核心领域模型 | T2 | ✅ |
 | §6.1 ModelProvider | T3 协议 + 假实现 ✅ / T7 真实适配器 | 🟡 |
-| §6.2 AgentLoop | T4 | ⬜ |
+| §6.2 AgentLoop | T4 | ✅ |
 | §6.3 ToolRegistry | T5 | ✅ |
 | §6.4 ConversationState | T2（字段与方法）/ M4（乐观锁） | 🟡 |
 | §6.5 ContextEngine | M3 | ⬜ |
@@ -216,7 +220,7 @@ M4 表设计草案（仅供评审，正式版随 M4 工单定稿）：
 
 | # | 不变量 | 落地工单 | 现状 |
 |---|---|---|---|
-| 1 | 每个 tool call 只有一个最终结果 | T4（配对测试）+ M4（唯一索引） | ⬜ |
+| 1 | 每个 tool call 只有一个最终结果 | T4（配对测试）+ M4（唯一索引） | 🟡 T4 侧已测 |
 | 2 | 终态运行不能继续产生步骤 | T2 | ✅ 已测 |
 | 3 | 未批准的受限工具不能进入执行器 | M2 | ⬜ |
 | 4 | 状态版本冲突不发生静默覆盖 | M4 | ⬜ |

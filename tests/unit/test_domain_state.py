@@ -38,6 +38,7 @@ EXPECTED_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
             RunStatus.RUNNING,
             RunStatus.WAITING_APPROVAL,
             RunStatus.COMPLETED,
+            RunStatus.LIMIT_REACHED,
             RunStatus.FAILED,
             RunStatus.CANCELLED,
         }
@@ -46,11 +47,13 @@ EXPECTED_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
         {
             RunStatus.WAITING_APPROVAL,
             RunStatus.RUNNING,
+            RunStatus.LIMIT_REACHED,
             RunStatus.FAILED,
             RunStatus.CANCELLED,
         }
     ),
     RunStatus.COMPLETED: frozenset(),
+    RunStatus.LIMIT_REACHED: frozenset(),
     RunStatus.FAILED: frozenset(),
     RunStatus.CANCELLED: frozenset(),
 }
@@ -63,9 +66,11 @@ def test_transition_table_matches_adr(current: RunStatus, target: RunStatus) -> 
     assert is_transition_allowed(current, target) is expected
 
 
-def test_terminal_statuses_are_exactly_three() -> None:
+def test_terminal_statuses_are_exactly_four() -> None:
+    """ADR-0005：LIMIT_REACHED 也是终态。"""
     assert {
         RunStatus.COMPLETED,
+        RunStatus.LIMIT_REACHED,
         RunStatus.FAILED,
         RunStatus.CANCELLED,
     } == TERMINAL_STATUSES

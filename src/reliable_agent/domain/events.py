@@ -21,6 +21,7 @@ class EventType(StrEnum):
     RUN_STARTED = "run.started"
     RUN_RESUMED = "run.resumed"
     RUN_COMPLETED = "run.completed"
+    RUN_LIMIT_REACHED = "run.limit_reached"
     RUN_FAILED = "run.failed"
     RUN_CANCELLED = "run.cancelled"
     STEP_STARTED = "step.started"
