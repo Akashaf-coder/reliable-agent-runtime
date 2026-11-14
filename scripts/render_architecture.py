@@ -122,7 +122,9 @@ bands: list[Band] = [
                 "状态机 · tool_call_id 配对 · 限制 · 取消",
                 DONE,
             ),
-            make_box(830, 402, 290, 150, "Policy  (T5 静态/M2)", "allow / deny /\nrequire_approval", DONE),
+            make_box(
+                830, 402, 290, 150, "Policy  (T5 静态/M2)", "allow / deny /\nrequire_approval", DONE
+            ),
             make_box(1150, 402, 270, 150, "ContextEngine  (M3)", "预算 · 裁剪 · 压缩", PLAN),
         ),
     ),
