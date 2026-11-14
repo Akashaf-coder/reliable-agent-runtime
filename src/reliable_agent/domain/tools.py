@@ -15,7 +15,7 @@ from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
 from reliable_agent.domain.context import ToolContext
-from reliable_agent.domain.errors import DomainValidationError, ToolError
+from reliable_agent.domain.errors import DomainError, DomainValidationError, ToolError
 from reliable_agent.domain.risk import Risk, SideEffect
 
 
@@ -91,6 +91,18 @@ class ToolResult:
         metadata: Mapping[str, Any] | None = None,
     ) -> ToolResult:
         return cls(call_id=call_id, status=status, error=error, metadata=dict(metadata or {}))
+
+
+class ToolFailure(DomainError):
+    """工具主动放弃本次调用并给出结构化原因（如路径越界）。
+
+    工具实现抛它表示"这是预期内的失败"，由执行层转成 `ToolResult`；未捕获的其它异常
+    会被映射成 `internal_error`，两者在追踪上必须可区分。
+    """
+
+    def __init__(self, error: ToolError) -> None:
+        self.error = error
+        super().__init__(f"{error.code.value}: {error.message}")
 
 
 @runtime_checkable

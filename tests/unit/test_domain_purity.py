@@ -60,6 +60,7 @@ def test_domain_module_count_is_intentional() -> None:
         "events.py",
         "ids.py",
         "messages.py",
+        "policy.py",
         "protocols.py",
         "risk.py",
         "state.py",

@@ -69,8 +69,8 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | T2 | 领域类型与错误协议 | 消息/工具/响应/状态/事件/错误码 | 验收第 1、3 条 | ✅ 2026-11-11 |
 | T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ✅ 2026-11-11 |
 | T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消、会话互斥 | 验收第 2、3 条 | ⬜ |
-| T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ⬜ 下一个 |
-| T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ |
+| T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ✅ 2026-11-14 |
+| T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ 下一个 |
 | T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ⬜ |
 | T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ⬜ |
 | T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — | ⬜ |
@@ -237,16 +237,53 @@ $ uv run pytest tests/contract -v
 
 #### T5 ToolRegistry + `read_file` / `search_text`
 
+**状态：✅ 完成（2026-11-14）**
+
 - **目标**：工具边界可校验——错误参数、越界路径、超大输出都有结构化结果。
 - **允许修改**：`src/reliable_agent/application/tool_registry.py`、`src/reliable_agent/infrastructure/tools/{fs.py,search.py}`、`tests/unit/test_tools_*.py`、`tests/integration/test_fs_scope.py`
 - **验收**
-  - [ ] 工具参数以 Pydantic 模型为唯一来源，`input_schema` 由其导出，禁止额外字段
-  - [ ] 工具名校验、重复注册立即失败
-  - [ ] `read_file` 支持行范围，`search_text` 支持 glob 过滤与结果上限
-  - [ ] 路径在 `realpath` 解析后校验读根，拒绝 `..`、绝对路径逃逸、指向根外的符号链接（有测试）
-  - [ ] 输出超过上限时截断并置 `truncated=true`，同时给出 `output_too_large` 的可用提示
-  - [ ] 未知工具返回 `tool_not_found`，不抛异常到循环层
-- **必须运行**：`pytest tests/unit/test_tools_*.py tests/integration/test_fs_scope.py`
+  - [x] 工具参数以 Pydantic 模型为唯一来源，`input_schema` 由其导出，禁止额外字段
+  - [x] 工具名校验、重复注册立即失败
+  - [x] `read_file` 支持行范围，`search_text` 支持 glob 过滤与结果上限
+  - [x] 路径在 `realpath` 解析后校验读根，拒绝 `..`、绝对路径逃逸、指向根外的符号链接（有测试）
+  - [x] 输出超过上限时截断并置 `truncated=true`，同时给出 `output_too_large` 的可用提示
+  - [x] 未知工具返回 `tool_not_found`，不抛异常到循环层
+- **必须运行**：`pytest tests/unit/test_tool_*.py tests/unit/test_read_file.py tests/unit/test_search_text.py tests/integration/test_fs_scope.py`
+
+**交付内容**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/policy.py` | `PolicyDecision` / `PolicyReason` / `PolicyResult` |
+| `domain/protocols.py` | `Policy` 协议（工具调用唯一门控入口） |
+| `domain/tools.py` | `ToolFailure`（预期内失败的显式出口） |
+| `application/tool_registry.py` | `InMemoryToolRegistry`：注册校验、策略门控、执行分发 |
+| `application/policy.py` | `StaticRiskPolicy`：M1 静态分层，默认拒绝 |
+| `infrastructure/tools/base.py` | `DeclaredTool`、schema 派生、UTF-8 安全截断、错误归一 |
+| `infrastructure/tools/paths.py` | 读根解析、敏感文件判定、可搜索文件遍历 |
+| `infrastructure/tools/fs.py` / `search.py` | `read_file` / `search_text` |
+
+**实际执行证据**
+
+```text
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   53 files already formatted
+$ uv run mypy src tests          Success: no issues found in 50 source files
+$ uv run pytest -q               285 passed in 0.84s
+```
+
+**实现中的五个决定**
+
+1. **Policy 提前到 T5**：`AGENTS.md` 规定"任何工具调用都不得绕过 Policy"，若注册表直接执行，
+   这条规则就只剩注释。M1 用 `StaticRiskPolicy`（LOW 且无副作用才放行，其余 fail-closed），
+   M2 换实现、接口不变。
+2. **`Tool` 协议保持可写属性**，`DeclaredTool` 因此把 `name/description/risk/side_effect` 声明为实例属性、
+   `input_schema` 在构造时导出并缓存——否则结构性类型检查会因 `ClassVar` 与只读 property 而失败。
+3. **路径判定用 `Path.relative_to` 而不是字符串前缀**：`/work` 与 `/work-evil` 的前缀陷阱是真实绕过手法，已有回归测试。
+4. **敏感文件默认拒绝**（`.env`、`*.pem`、`id_rsa*` 等），但显式放行 `.env.example` / `.sample` / `.template`，
+   否则仓库自带的模板文件都读不了。
+5. **输出兜底阈值取 `max_output_bytes × 2`**：工具自身按 `max_output_bytes` 裁剪，2 倍用于吸收 JSON 信封开销，
+   避免"正常裁剪反被判超限"。
 
 #### T6 受限 `run_command`
 
@@ -346,15 +383,16 @@ $ uv run pytest tests/contract -v
 
 ## 6. 进度与下一步
 
-当前进度：**T1–T3 完成（2026-11-11）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-领域层 11 个模块、会话守卫、Provider 契约与 FakeProvider、206 个测试已就位；业务编排尚未开始。
+当前进度：**T1–T3、T5 完成（2026-11-14）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+领域层、会话守卫、Provider 契约、只读工具与策略门控就位，285 个测试；还差 T4（循环）才能闭环。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
 2. ~~执行 T1，产出可运行的脚手架与 CI~~ → 已完成，证据见 §3.3。
 3. ~~T2（领域类型与错误协议）~~ → 已完成，证据见 §3.3。
 4. ~~T3（Provider 契约 + FakeProvider）~~ → 已完成，证据见 §3.3。
-5. **下一工单：T5（ToolRegistry + `read_file` / `search_text`）**。完成后 T4 即可同时拿到"模型返回值"与"工具结果"。
+5. ~~T5（ToolRegistry + `read_file` / `search_text`）~~ → 已完成，证据见 §3.3。
+6. **下一工单：T4（确定性 AgentLoop）**。FakeProvider 与工具两端都已就绪，可以把闭环一次打通。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

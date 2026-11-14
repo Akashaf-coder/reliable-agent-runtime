@@ -154,14 +154,13 @@ bands: list[Band] = [
         label="infrastructure",
         hint="适配器：把外部世界翻译成 domain 协议",
         boxes=(
-            make_box(200, 842, 300, 120, "FakeProvider  (T3)", "剧本 · 录请求\n错误注入", DONE),
+            make_box(200, 842, 222, 120, "FakeProvider  (T3)", "剧本 · 录请求\n错误注入", DONE),
             make_box(
-                530, 842, 300, 120, "OpenAI-compat  (T7)", "chat.completions\nhttpx，无 SDK", NEXT
+                446, 842, 222, 120, "OpenAI-compat  (T7)", "chat.completions\nhttpx，无 SDK", PLAN
             ),
-            make_box(
-                860, 842, 300, 120, "工具  (T5/T6)", "read_file · search_text\nrun_command", NEXT
-            ),
-            make_box(1190, 842, 230, 120, "持久化  (M4)", "内存 → SQLite", PLAN),
+            make_box(692, 842, 222, 120, "只读工具  (T5)", "read_file\nsearch_text", DONE),
+            make_box(938, 842, 222, 120, "命令工具  (T6)", "run_command\n白名单 + 超时", NEXT),
+            make_box(1184, 842, 236, 120, "持久化  (M4)", "内存 → SQLite\n租约 + fencing", PLAN),
         ),
     ),
 ]
@@ -233,7 +232,7 @@ for label, colors in items:
 
 draw.text(
     (80, legend_y + 44),
-    "当前 206 个测试通过；T1–T3 已完成（工具链、领域层、Provider 契约与 FakeProvider），T5 工具注册为下一个。",
+    "当前 285 个测试通过；T1–T3、T5 已完成（工具链、领域层、Provider 契约、只读工具与策略门控），T6 命令工具为下一个。",
     fill=MUTED,
     font=box_sub_font,
 )

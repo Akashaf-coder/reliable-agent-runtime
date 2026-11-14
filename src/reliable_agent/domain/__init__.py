@@ -29,6 +29,7 @@ from reliable_agent.domain.messages import (
     ToolCall,
     Usage,
 )
+from reliable_agent.domain.policy import PolicyDecision, PolicyReason, PolicyResult
 from reliable_agent.domain.risk import Risk, SideEffect
 from reliable_agent.domain.state import (
     TERMINAL_STATUSES,
@@ -42,7 +43,7 @@ from reliable_agent.domain.state import (
     ToolCallState,
     is_transition_allowed,
 )
-from reliable_agent.domain.tools import Tool, ToolResult, ToolResultStatus
+from reliable_agent.domain.tools import Tool, ToolFailure, ToolResult, ToolResultStatus
 
 __all__ = [
     "TERMINAL_STATUSES",
@@ -62,6 +63,9 @@ __all__ = [
     "ModelRequest",
     "ModelResponse",
     "PolicyContext",
+    "PolicyDecision",
+    "PolicyReason",
+    "PolicyResult",
     "ProviderError",
     "Risk",
     "RunLimits",
@@ -75,6 +79,7 @@ __all__ = [
     "ToolCallState",
     "ToolContext",
     "ToolError",
+    "ToolFailure",
     "ToolResult",
     "ToolResultStatus",
     "ToolRuntimeConfig",

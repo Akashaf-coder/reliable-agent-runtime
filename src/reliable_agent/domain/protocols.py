@@ -8,10 +8,15 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from reliable_agent.domain.events import RuntimeEvent
-from reliable_agent.domain.messages import ModelEvent, ModelRequest, ModelResponse
+from reliable_agent.domain.messages import ModelEvent, ModelRequest, ModelResponse, ToolCall
+from reliable_agent.domain.policy import PolicyResult
+
+if TYPE_CHECKING:
+    # context 依赖本模块的 EventSink / ArtifactStore，所以这里只能做类型期导入。
+    from reliable_agent.domain.context import PolicyContext
 
 
 @runtime_checkable
@@ -48,6 +53,17 @@ class ModelProvider(Protocol):
     async def complete(self, request: ModelRequest) -> ModelResponse: ...
 
     def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]: ...
+
+
+@runtime_checkable
+class Policy(Protocol):
+    """对工具调用做 allow / deny / require_approval 决策（规范 §6.6）。
+
+    默认拒绝未知工具、越界路径与未分类副作用；只决策，不执行工具；
+    结果必须写入审计事件。
+    """
+
+    async def evaluate(self, call: ToolCall, ctx: PolicyContext) -> PolicyResult: ...
 
 
 @runtime_checkable
