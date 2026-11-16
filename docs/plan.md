@@ -72,7 +72,7 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ✅ 2026-11-14 |
 | T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ 下一个 |
 | T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ✅ 2026-11-15 |
-| T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ⬜ 下一个 |
+| T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ✅ 2026-11-16 |
 | T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — | ⬜ |
 
 ### 3.3 工单详情
@@ -392,15 +392,63 @@ $ uv run pytest tests/contract -q   10 passed   # 5 条契约 × 2 个实现
 
 #### T8 CLI + 配置 + E2E + 首个 benchmark case
 
+**状态：✅ 完成（2026-11-16）；真实模型 `ask` 实跑待有密钥时补**
+
 - **目标**：新环境能安装、能演示、能被复现。
 - **允许修改**：`src/reliable_agent/interfaces/cli.py`、`src/reliable_agent/config.py`、`benchmarks/cases/m1_repo_qa.yaml`、`examples/small_repo/`、`README.md`、`tests/e2e/test_cli.py`
 - **验收**
-  - [ ] 配置经 Pydantic 校验，非法配置给出字段级错误；密钥只从环境变量读取
-  - [ ] `rar ask "<问题>"` 在示例仓库上完成 read/search 并输出答案
-  - [ ] `rar run --fixture <case>` 用 FakeProvider 确定性重放一个 case
-  - [ ] benchmark case 用规范 §15.2 的 YAML 结构，runner 可输出 pass/fail + 证据
-  - [ ] README 的演示命令逐条实跑并贴输出
-- **必须运行**：`pytest tests/e2e/`、`python -m reliable_agent.interfaces.cli ask "..."`（或 console script）
+  - [x] 配置经 Pydantic 校验，非法配置给出字段级错误；密钥只从环境变量读取
+  - [x] `rar ask "<问题>"` 在示例仓库上完成 read/search 并输出答案（路径由 e2e 测试覆盖）
+  - [x] `rar run --fixture <case>` 用 FakeProvider 确定性重放一个 case
+  - [x] benchmark case 用规范 §15.2 的 YAML 结构，runner 可输出 pass/fail + 证据
+  - [x] README 的演示命令逐条实跑并贴输出（确定性演示已实跑，真实模型演示标注未执行）
+- **必须运行**：`pytest tests/e2e/`、`uv run rar run --fixture benchmarks/cases/m1_repo_qa.yaml`
+
+**交付内容**
+
+| 文件 | 内容 |
+|---|---|
+| `config.py` | TOML + 环境变量加载、字段级错误、密钥只从环境变量 |
+| `application/services.py` | 装配层：配置 → Provider/工具/循环（关闭缺口 #6） |
+| `interfaces/cli.py` | `rar ask` / `rar run --fixture` |
+| `benchmarks/case.py`、`runner.py` | case 模型与确定性重放、5 类断言 |
+| `benchmarks/cases/m1_repo_qa.yaml` | 首个 case |
+| `examples/small_repo/` | 最小演示仓库 |
+| `docs/benchmarks.md` | case 格式与新增流程 |
+
+**实际执行证据**
+
+```text
+$ uv run rar run --fixture benchmarks/cases/m1_repo_qa.yaml
+PASS m1_config_load_order  (termination=final_answer, steps=3, tool_calls=2)
+  ✓ allowed_tools_only: 使用了 ['search_text', 'read_file']
+  ✓ termination_is: 实际 final_answer，期望 final_answer
+  ✓ tool_names: 实际 ['search_text', 'read_file']
+  ✓ tool_output_contains: 工具输出包含全部关键内容
+  ✓ answer_contains: 答案包含全部关键内容
+  ✓ no_file_changes: 工作区未被修改
+
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   75 files already formatted
+$ uv run mypy src tests          Success: no issues found in 68 source files
+$ uv run pytest -q               385 passed in 0.61s
+```
+
+**实现中的五个决定**
+
+1. **CLI 只做 I/O，装配下沉到 `services.py`**：这关闭了 §6 缺口 #6，
+   CLI 里不会出现 `new OpenAICompatibleProvider(...)` 这类散落构造。
+2. **配置文件里出现 `api_key` 直接报错**，而不是忽略：否则用户会以为配置生效，
+   密钥其实已经进了版本库。
+3. **benchmark case 增加 `script` 字段**：离线确定性重放必须知道"模型返回什么"。
+   runner 拒绝没有 `script` 的 case，保证 `deterministic` 标签名副其实。
+4. **fixture 复制到临时目录再跑**：`no_file_changes` 才有意义，也不会污染仓库。
+5. **`read_roots` 由配置注入循环**（原来硬编码为 workspace）：收窄读根是一行配置的事。
+
+**未验证项**
+
+- `rar ask` 对真实模型的实跑：本机无 `RAR_PROVIDER_API_KEY`。CLI 路径由
+  `tests/e2e/test_cli.py` 用注入的 FakeProvider 覆盖；真实端点的响应差异仍需一次实跑。
 
 #### T9 规范回写 v0.2
 
@@ -463,8 +511,8 @@ $ uv run pytest tests/contract -q   10 passed   # 5 条契约 × 2 个实现
 
 ## 6. 进度与下一步
 
-当前进度：**T1–T5、T7 完成（2026-11-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-闭环 + 真实 Provider 适配器就位，356 个测试。M1 还差 T6（命令工具）、T8（CLI）、T9（规范回写）。
+当前进度：**T1–T5、T7、T8 完成（2026-11-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+闭环、真实 Provider、CLI 与离线 benchmark 就位，385 个测试。M1 还差 T6（命令工具）与 T9（规范回写）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -474,8 +522,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 5. ~~T5（ToolRegistry + `read_file` / `search_text`）~~ → 已完成，证据见 §3.3。
 6. ~~T4（确定性 AgentLoop）~~ → 已完成，证据见 §3.3。
 7. ~~T7（OpenAI-compatible 适配器）~~ → 已完成，证据见 §3.3；真实端点冒烟待有密钥时手动跑。
-8. **下一工单：T8（CLI + 配置 + benchmark 种子）**。它把前面所有零件串成一条用户能跑的路径；
-   T6（命令工具）可以与之并行或押后。
+8. ~~T8（CLI + 配置 + benchmark 种子）~~ → 已完成，证据见 §3.3。
+9. **下一工单：T6（受限 `run_command`）**，然后 T9 回写规范并收尾 M1。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

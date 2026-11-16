@@ -1,0 +1,189 @@
+"""运行时配置：TOML 文件 + 环境变量覆盖，全部经 Pydantic 校验。
+
+两条安全规则：
+
+1. **密钥只从环境变量读**。配置文件里出现 `api_key` 会被明确拒绝，而不是被静默忽略——
+   否则用户会以为配置生效了，而密钥其实躺在版本库里。
+2. **未知字段直接报错**（`extra="forbid"`）。拼错的键不会悄悄变成默认值。
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Final
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+
+from reliable_agent.domain.context import ToolRuntimeConfig
+from reliable_agent.domain.state import RunLimits
+
+DEFAULT_CONFIG_FILE: Final[str] = "reliable-agent.toml"
+
+_ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
+    "RAR_PROVIDER_BASE_URL": ("provider", "base_url"),
+    "RAR_PROVIDER_MODEL": ("provider", "model"),
+    "RAR_PROVIDER_TIMEOUT_SECONDS": ("provider", "timeout_seconds"),
+    "RAR_MAX_STEPS": ("runtime", "max_steps"),
+    "RAR_DEADLINE_SECONDS": ("runtime", "deadline_seconds"),
+    "RAR_MAX_TOOL_CALLS": ("runtime", "max_tool_calls"),
+    "RAR_MAX_OUTPUT_BYTES": ("tools", "max_output_bytes"),
+}
+_API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
+
+
+class ConfigError(Exception):
+    """配置加载失败，带字段级说明。"""
+
+    def __init__(self, message: str, *, field: str | None = None) -> None:
+        self.field = field
+        super().__init__(message if field is None else f"{field}: {message}")
+
+
+class ProviderSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = "https://api.openai.com/v1"
+    model: str = "gpt-4o-mini"
+    timeout_seconds: float = Field(default=60.0, gt=0)
+    max_attempts: int = Field(default=3, ge=1, le=10)
+    # 只由环境变量填充，永远不会从文件读取。
+    api_key: SecretStr | None = None
+
+    @property
+    def has_credentials(self) -> bool:
+        return self.api_key is not None and bool(self.api_key.get_secret_value())
+
+
+class RuntimeSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_steps: int = Field(default=12, ge=1, le=200)
+    deadline_seconds: float | None = Field(default=300.0, gt=0)
+    max_tool_calls: int | None = Field(default=None, ge=1)
+
+
+class ToolSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    read_roots: list[str] = Field(default_factory=lambda: ["."])
+    write_roots: list[str] = Field(default_factory=lambda: ["."])
+    default_timeout_seconds: float = Field(default=30.0, gt=0)
+    max_output_bytes: int = Field(default=200_000, ge=1024)
+
+    def to_runtime_config(self) -> ToolRuntimeConfig:
+        return ToolRuntimeConfig(
+            default_timeout_seconds=self.default_timeout_seconds,
+            max_output_bytes=self.max_output_bytes,
+        )
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: ProviderSettings = Field(default_factory=ProviderSettings)
+    runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
+    tools: ToolSettings = Field(default_factory=ToolSettings)
+
+    # ---- 加载 -------------------------------------------------------------
+
+    @classmethod
+    def load(
+        cls,
+        path: Path | None = None,
+        *,
+        environ: Mapping[str, str] | None = None,
+        search_cwd: Path | None = None,
+    ) -> Settings:
+        """按"文件 → 环境变量"的覆盖顺序加载；`path` 为 None 时在 cwd 找默认文件名。"""
+        env = dict(os.environ if environ is None else environ)
+        data = _read_file(path, search_cwd) if (path is not None or search_cwd is not None) else {}
+        return cls._build(data, env)
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
+        """只读环境变量，不碰文件系统（CI 与测试用）。"""
+        env = dict(os.environ if environ is None else environ)
+        return cls._build({}, env)
+
+    @classmethod
+    def _build(cls, data: dict[str, Any], env: Mapping[str, str]) -> Settings:
+        _merge_env(data, env)
+        try:
+            settings = cls.model_validate(data)
+        except ValidationError as exc:
+            field, message = _first_error(exc)
+            raise ConfigError(message, field=field) from exc
+
+        api_key = env.get(_API_KEY_ENV, "").strip()
+        if api_key:
+            settings.provider.api_key = SecretStr(api_key)
+        return settings
+
+    def limits(self) -> RunLimits:
+        return RunLimits(
+            max_steps=self.runtime.max_steps,
+            deadline_seconds=self.runtime.deadline_seconds,
+            max_tool_calls=self.runtime.max_tool_calls,
+        )
+
+
+def _read_file(path: Path | None, search_cwd: Path | None) -> dict[str, Any]:
+    target = path
+    if target is None and search_cwd is not None:
+        candidate = search_cwd / DEFAULT_CONFIG_FILE
+        target = candidate if candidate.is_file() else None
+    if target is None:
+        return {}
+    if not target.is_file():
+        raise ConfigError(f"配置文件不存在: {target}")
+    try:
+        with target.open("rb") as handle:
+            data = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"TOML 解析失败: {exc}") from exc
+
+    _reject_inline_secret(data, target)
+    return data
+
+
+def _reject_inline_secret(data: Mapping[str, Any], path: Path) -> None:
+    provider = data.get("provider")
+    if isinstance(provider, Mapping) and "api_key" in provider:
+        raise ConfigError(
+            f"{path} 中出现 api_key：密钥只能通过环境变量 {_API_KEY_ENV} 提供",
+            field="provider.api_key",
+        )
+
+
+def _merge_env(data: dict[str, Any], env: Mapping[str, str]) -> None:
+    for env_key, (section, field) in _ENV_KEYS.items():
+        raw = env.get(env_key, "").strip()
+        if not raw:
+            continue
+        target = data.setdefault(section, {})
+        if not isinstance(target, dict):
+            raise ConfigError(f"配置节 {section} 必须是表（table）", field=section)
+        target[field] = _coerce(raw, field)
+
+
+def _coerce(raw: str, field: str) -> Any:
+    if field in {"max_steps", "max_tool_calls", "max_output_bytes", "max_attempts"}:
+        try:
+            return int(raw)
+        except ValueError as exc:
+            raise ConfigError(f"需要整数，收到 {raw!r}", field=field) from exc
+    if field in {"deadline_seconds", "timeout_seconds"}:
+        try:
+            return float(raw)
+        except ValueError as exc:
+            raise ConfigError(f"需要数字，收到 {raw!r}", field=field) from exc
+    return raw
+
+
+def _first_error(exc: ValidationError) -> tuple[str, str]:
+    error = exc.errors()[0]
+    field = ".".join(str(part) for part in error["loc"]) or "<root>"
+    return field, str(error["msg"])

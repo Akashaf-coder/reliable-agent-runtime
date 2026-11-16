@@ -1,11 +1,12 @@
 # Reliable Agent Runtime
 
-一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、上下文管理、状态恢复与可观测性。
+一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、
+上下文管理、状态恢复与可观测性。
 
-> **状态：M1 / T1–T5、T7 已完成（2026-11-15）**
-> 闭环已打通，并接上真实 Provider 适配器：356 个测试；
-> Agent Loop、Provider 与真实工具尚未开始。
-> 里程碑与工单见 [docs/plan.md](docs/plan.md)，下一个工单是 T8（CLI + 配置 + benchmark 种子）。
+> **状态：M1 进行中（T1–T5、T7、T8 完成，2026-11-16）**
+> 模型—工具闭环、真实 Provider 适配器、CLI 与离线 benchmark 已就位，385 个测试。
+> 剩余：T6（受限命令工具）、T9（规范回写 v0.2）。
+> 里程碑与工单见 [docs/plan.md](docs/plan.md)。
 
 ## 文档
 
@@ -14,6 +15,7 @@
 | [docs/engineering-spec.md](docs/engineering-spec.md) | 工程规范（需求、契约、验收的单一事实源） |
 | [docs/architecture.md](docs/architecture.md) | 分层架构、运行时序、状态机、需求分解矩阵 |
 | [docs/plan.md](docs/plan.md) | 里程碑范围承诺、M1 工单拆分、风险登记 |
+| [docs/benchmarks.md](docs/benchmarks.md) | benchmark case 格式、断言类型与新增方法 |
 | [docs/adr/0001](docs/adr/0001-core-boundaries.md) | 分层、Protocol 归属、`ToolContext` / `PolicyContext` |
 | [docs/adr/0002](docs/adr/0002-persistence-and-resume.md) | 状态机、`commit` 事务语义、副作用恢复 |
 | [docs/adr/0003](docs/adr/0003-provider-and-validation.md) | Provider 选型、Pydantic 单一来源、流式延后、token 估算 |
@@ -24,29 +26,97 @@
 ## 设计要点
 
 - 分层单向依赖：`interfaces → application → infrastructure/domain`，`domain` 仅依赖标准库。
-- 工具调用必须经 Policy 与 `ToolRegistry`，不存在旁路。
-- 每条工具调用有稳定 `tool_call_id`，结果最多一次；未知结果转人工，不自动重放。
-- Provider 专有格式只存在于适配器，核心层只认自有类型。
+- 工具调用必须经 `Policy` 与 `ToolRegistry`，不存在旁路。
+- 每条工具调用有稳定 `tool_call_id`，结果最多一次；预算耗尽时为未执行的调用补"未执行"结果。
+- 终止原因是枚举，且唯一决定运行状态（ADR-0005）。
+- Provider 专有格式只存在于适配器，核心层只认自有类型；流式尚未实现，调用即报错。
 
 ## 快速开始
 
 需要 Python 3.12+ 与 [uv](https://docs.astral.sh/uv/)。解释器版本由 `.python-version` 固定为 3.13。
 
 ```bash
-uv sync                          # 安装运行时与开发依赖（含 lockfile 校验）
+uv sync                          # 安装运行时与开发依赖
 uv run ruff check .              # lint
 uv run ruff format --check .     # 格式检查
 uv run mypy src tests            # 静态类型检查
-uv run pytest                    # 测试
+uv run pytest                    # 测试（默认禁止联网）
 ```
 
-当前以上五条命令均通过（交付证据见 [docs/plan.md](docs/plan.md) §3.3）。
-`rar` 命令行入口在 T8（CLI 工单）交付后可用。
+以上五条均在当前提交上通过，证据见 [docs/plan.md](docs/plan.md) §3.3。
+
+## 演示一：确定性重放（不需要密钥、不联网）
+
+```bash
+$ uv run rar run --fixture benchmarks/cases/m1_repo_qa.yaml
+PASS m1_config_load_order  (termination=final_answer, steps=3, tool_calls=2)
+  ✓ allowed_tools_only: 使用了 ['search_text', 'read_file']
+  ✓ termination_is: 实际 final_answer，期望 final_answer
+  ✓ tool_names: 实际 ['search_text', 'read_file']
+  ✓ tool_output_contains: 工具输出包含全部关键内容
+  ✓ answer_contains: 答案包含全部关键内容
+  ✓ no_file_changes: 工作区未被修改
+```
+
+这一条命令跑完的是完整闭环：`FakeProvider` 发起工具调用 → 真实 `search_text` / `read_file`
+读 `examples/small_repo` → 结果回填 → 模型给出最终答复。case 会在临时目录里复制 fixture，
+因此不会污染仓库（`no_file_changes` 断言守着这一点）。
+
+## 演示二：真实模型（需要密钥，本机未执行）
+
+```bash
+export RAR_PROVIDER_BASE_URL=https://api.deepseek.com/v1
+export RAR_PROVIDER_MODEL=deepseek-chat
+export RAR_PROVIDER_API_KEY=sk-...        # 只从环境变量读，配置文件里不允许出现
+
+uv run rar ask "配置的加载顺序是什么？" -w examples/small_repo --show-events
+```
+
+> ⚠️ 这一条**尚未在本机验证**：开发环境没有可用的凭据。适配器的映射、重试与降级路径
+> 由 `tests/unit/test_openai_compat.py` 用录制样本覆盖，`tests/contract` 保证它与
+> `FakeProvider` 满足同一套契约；但真实端点的响应差异仍需要一次实跑确认。
+
+## 配置
+
+优先级：**默认值 → `reliable-agent.toml` → 环境变量**（后者覆盖前者）。
+
+```toml
+[runtime]
+max_steps = 12
+deadline_seconds = 300
+
+[tools]
+read_roots = ["."]
+max_output_bytes = 200000
+```
+
+| 环境变量 | 作用 |
+|---|---|
+| `RAR_PROVIDER_API_KEY` | 密钥（唯一允许的来源） |
+| `RAR_PROVIDER_BASE_URL` / `RAR_PROVIDER_MODEL` | 端点与模型名 |
+| `RAR_MAX_STEPS` / `RAR_DEADLINE_SECONDS` / `RAR_MAX_TOOL_CALLS` | 预算覆盖 |
+| `RAR_MAX_OUTPUT_BYTES` | 单个工具结果上限 |
+
+未知字段、越界数值、配置文件里的 `api_key` 都会**直接报错并指出字段**，不会静默取默认值。
+
+## 已知限制（M1 范围）
+
+- 流式未实现：`ModelProvider.stream()` 显式抛 `NotImplementedError`（ADR-0003 §4）。
+- 无审批通道：中风险/带副作用的工具一律 fail-closed，M2 交付审批。
+- 无持久化：会话只在内存里，进程退出即丢失，M4 接入 SQLite。
+- 只读工具：`read_file` / `search_text`；写工具与 `run_command` 分别属于 M5 与 T6。
+- 上下文未做预算与压缩：超长会话会在 M3 处理。
 
 ## 目录
 
 ```text
-docs/            工程规范、开发计划、ADR
-src/reliable_agent/domain/   纯领域层（只依赖标准库）
-tests/           单元 / 契约 / 集成 / e2e（当前只有单元与冒烟）
+docs/                        工程规范、架构、计划、ADR
+src/reliable_agent/domain/        纯领域层（只依赖标准库）
+src/reliable_agent/application/   循环、策略、注册表、装配
+src/reliable_agent/infrastructure/ Provider 与工具实现
+src/reliable_agent/interfaces/    CLI
+src/reliable_agent/benchmarks/    case 模型与离线 runner
+benchmarks/cases/            benchmark case（YAML）
+examples/small_repo/         演示与 case 用的最小仓库
+tests/                       unit / contract / integration / e2e
 ```

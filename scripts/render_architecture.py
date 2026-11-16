@@ -102,7 +102,7 @@ bands: list[Band] = [
         label="interfaces",
         hint="只做输入输出转换，不含决策",
         boxes=(
-            make_box(200, 222, 380, 86, "CLI  (T8)", "rar ask / rar run --fixture", NEXT),
+            make_box(200, 222, 380, 86, "CLI  (T8)", "rar ask / rar run --fixture", DONE),
             make_box(610, 222, 380, 86, "HTTP API  (M6)", "FastAPI，可选 extra", STRETCH),
             make_box(1020, 222, 400, 86, "事件查看器  (M4)", "run 步骤 / 耗时 / 审批", PLAN),
         ),
@@ -234,7 +234,7 @@ for label, colors in items:
 
 draw.text(
     (80, legend_y + 44),
-    "当前 356 个测试通过；T1–T5、T7 已完成，闭环 + 真实 Provider 适配器就位。T8 CLI 为下一个。",
+    "当前 385 个测试通过；T1–T5、T7、T8 已完成。T6 受限命令工具为下一个，之后 T9 收尾 M1。",
     fill=MUTED,
     font=box_sub_font,
 )

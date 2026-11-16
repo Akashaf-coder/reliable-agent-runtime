@@ -1,0 +1,154 @@
+"""应用装配层：把配置变成一次可执行的运行（T8）。
+
+CLI 只负责参数解析与输出，所有"把谁装到哪里"的逻辑都在这里，避免 CLI 里出现
+`new OpenAICompatibleProvider(...)` 这类散落的构造代码。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+from reliable_agent.application.agent_loop import DefaultAgentLoop
+from reliable_agent.application.conversation_guard import InMemoryConversationGuard
+from reliable_agent.application.event_sinks import NullEventSink
+from reliable_agent.application.policy import StaticRiskPolicy
+from reliable_agent.application.tool_registry import InMemoryToolRegistry
+from reliable_agent.config import ConfigError, Settings
+from reliable_agent.domain.events import RuntimeEvent
+from reliable_agent.domain.ids import new_id, to_iso, utc_now
+from reliable_agent.domain.messages import Message
+from reliable_agent.domain.protocols import ConversationGuard, EventSink, ModelProvider
+from reliable_agent.domain.state import ConversationState, RunLimits, RunResult
+from reliable_agent.infrastructure.providers.openai_compat import OpenAICompatibleProvider
+from reliable_agent.infrastructure.tools import ReadFileTool, SearchTextTool
+
+
+class AgentService:
+    """一次进程内会话的装配与执行入口。"""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        workspace: Path,
+        provider: ModelProvider | None = None,
+        events: EventSink | None = None,
+        guard: ConversationGuard | None = None,
+    ) -> None:
+        if not workspace.is_dir():
+            raise ConfigError(f"工作区不存在或不是目录: {workspace}")
+        self._settings = settings
+        self._workspace = workspace.resolve()
+        self._events: EventSink = events or NullEventSink()
+        self._guard: ConversationGuard = guard or InMemoryConversationGuard()
+        self._provider = provider or self._build_provider()
+        self._tools = self._build_registry()
+        self._read_roots = self._resolve_roots(settings.tools.read_roots)
+
+    # ---- 装配 -------------------------------------------------------------
+
+    def _build_provider(self) -> ModelProvider:
+        provider = self._settings.provider
+        if not provider.has_credentials:
+            raise ConfigError(
+                "缺少模型凭证：请设置环境变量 RAR_PROVIDER_API_KEY（配置文件里不允许出现密钥）",
+                field="provider.api_key",
+            )
+        assert provider.api_key is not None
+        return OpenAICompatibleProvider(
+            base_url=provider.base_url,
+            api_key=provider.api_key.get_secret_value(),
+            timeout_seconds=provider.timeout_seconds,
+            max_attempts=provider.max_attempts,
+        )
+
+    @staticmethod
+    def _build_registry() -> InMemoryToolRegistry:
+        registry = InMemoryToolRegistry(StaticRiskPolicy())
+        registry.register(ReadFileTool())
+        registry.register(SearchTextTool())
+        return registry
+
+    def _resolve_roots(self, roots: Sequence[str]) -> tuple[Path, ...]:
+        resolved: list[Path] = []
+        for raw in roots:
+            candidate = Path(raw)
+            if not candidate.is_absolute():
+                candidate = self._workspace / candidate
+            resolved.append(candidate.resolve())
+        return tuple(resolved)
+
+    def _build_loop(self) -> DefaultAgentLoop:
+        provider = self._settings.provider
+        return DefaultAgentLoop(
+            provider=self._provider,
+            tools=self._tools,
+            guard=self._guard,
+            workspace_root=self._workspace,
+            read_roots=self._read_roots,
+            model=provider.model,
+            events=self._events,
+            tool_config=self._settings.tools.to_runtime_config(),
+        )
+
+    # ---- 执行 -------------------------------------------------------------
+
+    def new_conversation(self) -> ConversationState:
+        return ConversationState(
+            conversation_id=new_id("conv"),
+            run_id=new_id("run"),
+        )
+
+    async def ask(
+        self,
+        question: str,
+        *,
+        state: ConversationState | None = None,
+        limits: RunLimits | None = None,
+    ) -> RunResult:
+        if not question.strip():
+            raise ConfigError("问题不能为空")
+        conversation = state or self.new_conversation()
+        conversation.append_message(
+            Message(
+                id=new_id("msg"),
+                role="user",
+                content=question,
+                created_at=to_iso(utc_now()),
+            )
+        )
+        return await self._build_loop().run(conversation, limits or self._settings.limits())
+
+    async def aclose(self) -> None:
+        closer = getattr(self._provider, "aclose", None)
+        if closer is not None:
+            await closer()
+
+    # ---- 只读属性 ---------------------------------------------------------
+
+    @property
+    def workspace(self) -> Path:
+        return self._workspace
+
+    @property
+    def tools(self) -> InMemoryToolRegistry:
+        return self._tools
+
+    @property
+    def events(self) -> EventSink:
+        return self._events
+
+
+def format_event(event: RuntimeEvent) -> str:
+    """单行事件摘要（CLI 用）。"""
+    parts = [event.event_type.value, event.timestamp]
+    if event.step_id is not None:
+        parts.append(f"step={event.step_id}")
+    if event.tool_call_id:
+        parts.append(f"call={event.tool_call_id}")
+    if event.status:
+        parts.append(f"status={event.status}")
+    if event.duration_ms is not None:
+        parts.append(f"{event.duration_ms}ms")
+    return " ".join(parts)

@@ -26,7 +26,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -76,6 +76,7 @@ class DefaultAgentLoop:
         guard: ConversationGuard,
         workspace_root: Path,
         model: str,
+        read_roots: Sequence[Path] | None = None,
         events: EventSink | None = None,
         cancel_token: CancelToken | None = None,
         temperature: float | None = None,
@@ -92,6 +93,8 @@ class DefaultAgentLoop:
         self._tools = tools
         self._guard = guard
         self._workspace_root = workspace_root
+        # 读根默认就是工作区；配置可以收窄（例如只允许读 src/）。
+        self._read_roots = tuple(read_roots) if read_roots else (workspace_root,)
         self._model = model
         self._events = events
         self._cancel_token = cancel_token or CancelToken()
@@ -288,7 +291,7 @@ class DefaultAgentLoop:
             step=step,
             tool_call_id=call.id,
             workspace_root=self._workspace_root,
-            read_roots=(self._workspace_root,),
+            read_roots=self._read_roots,
             write_roots=(self._workspace_root,),
             cancel_token=self._cancel_token,
             config=self._tool_config,

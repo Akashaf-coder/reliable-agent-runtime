@@ -178,8 +178,8 @@ M4 表设计草案（仅供评审，正式版随 M4 工单定稿）：
 | F 上下文工程 | 预算、裁剪、artifact、摘要压缩 | M1 最小 / M3 | (M1 预算检查) / M3 | ⬜ |
 | G 持久化与恢复 | commit、claim、lease、resume | M4 | M4 工单组 | ⬜ |
 | H 可观测性 | 事件流、脱敏 tracing、run 查看 | M1/M4 | T4（事件） / M4 | ⬜ |
-| I 接口层 | CLI、配置、事件查看器、API | M1/M4/M6 | T8、M4、M6 | ⬜ |
-| J 评测 | YAML case、runner、基线 | M1 种子 / M3/M5 | T8 种子 | ⬜ |
+| I 接口层 | CLI、配置、事件查看器、API | M1/M4/M6 | T8 ✅、M4、M6 | 🟡 |
+| J 评测 | YAML case、runner、基线 | M1 种子 / M3/M5 | T8 ✅ 种子 | 🟡 |
 | K 工程与协作 | 工具链、CI、ADR、规范回写 | M1 | T1 ✅、T9 | 🟡 |
 
 ### 5.3 规范章节覆盖矩阵
@@ -208,10 +208,10 @@ M4 表设计草案（仅供评审，正式版随 M4 工单定稿）：
 | §10 Checkpoint/Resume | ADR-0002 已定 / M4 实现 | 🟡 |
 | §11 技术栈 | T1 | ✅ |
 | §12 目录树 | 渐进创建 | 🟡 |
-| §14.1 测试层级 | unit✅ / contract T3 / integration T5 / e2e T8 / failure M2,M4 | 🟡 |
+| §14.1 测试层级 | unit✅ / contract✅ / integration✅ / e2e✅ / failure M2,M4 | 🟡 |
 | §14.2 七条不变量 | 见 §5.4 | 🟡 |
 | §14.3 CI 门禁 | T1 | ✅ |
-| §15 Benchmark | T8 种子 / M3、M5 扩展 | ⬜ |
+| §15 Benchmark | T8 种子（5 类断言）/ M3、M5 扩展 | 🟡 |
 | §16 Git 协作 | 已执行 | ✅ |
 | §17 Agent 工作规则 | `AGENTS.md` | ✅ |
 | §19 ADR | 0001–0003 | ✅ |
