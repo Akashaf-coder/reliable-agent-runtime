@@ -23,6 +23,7 @@
 | D8 | 流式 | M1–M2 不实现 `stream()`；接口保留但显式 `NotImplementedError` | ADR-0003 |
 | D9 | token 估算 | 启发式估算器（`heuristic-v1`）为默认实现，可替换；M1–M3 不引入 tiktoken | ADR-0003 |
 | D10 | 会话并发 | 一个会话同时只有一个活跃 run，第二请求 fail-closed；租约键为 `conversation_id`，M4 事务内 fencing | ADR-0004 |
+| D11 | 审批协议 | 审批是循环里的独立阶段；授权绑定 `call_id + args_digest`；硬拒绝不可被审批覆盖；`steer` 推迟到 M3 | ADR-0006 |
 
 ## 2. 范围承诺
 
@@ -544,10 +545,44 @@ $ uv run pytest -q                    416 passed
 
 ### 4.1 M2 可靠工具执行
 
-- 范围收敛为：风险分层 + 进程内审批 + 超时/取消/有限重试 + 错误分类统一 + 故障注入。
-- **容器沙箱降级为可选 extra**；`Sandbox unavailable` 必须显式失败或按配置降级并写事件。
-- 审批绑定 `run_id + tool_call_id + args_digest + scope`，参数变化即失效；**不承诺跨进程恢复**（D7）。
-- 退出条件：规范 §13 M2 的四条验收全部有自动化测试。
+**状态：进行中（ADR-0006 已定稿，工单待开）**
+
+范围收敛为：真实审批 + 工具执行治理（超时/取消/重试）+ 沙箱接口 + 故障注入。
+**容器沙箱降级为可选 extra**；`Sandbox unavailable` 必须显式失败或按配置降级并写事件。
+审批语义以 [ADR-0006](./adr/0006-approval-protocol.md) 为准；**不承诺跨进程恢复**（D7）。
+
+| # | 工单 | 核心交付 | 依赖 |
+|---|---|---|---|
+| M2-T1 | 审批领域类型与协议 | `ApprovalRequest`、`ApprovalDecision`、`ApprovalProvider`；`ToolContext.approvals` 字段 | — |
+| M2-T2 | 策略升级 | MEDIUM/local_write 走审批；grant 命中放行；HIGH/CRITICAL/external_write 不可覆盖 | T1 |
+| M2-T3 | 循环审批流程 | 三段式、`WAITING_APPROVAL` 进出、三类事件、超时与取消、多调用串行 | T1、T2 |
+| M2-T4 | CLI 审批交互 | `InteractiveApprover`（y/N）、`DenyAllApprover`、`--no-approval` | T3 |
+| M2-T5 | 工具执行治理 | 基类级超时、外部取消的进程清理、有限重试（仅 retryable + 无副作用） | T1 |
+| M2-T6 | 沙箱接口与显式降级 | `Sandbox` 协议、`UnavailableSandbox`、`PolicyContext.sandbox_available` 真实探测 | T2 |
+| M2-T7 | 故障注入、文档与回写 | `tests/failure_injection/`、`docs/security.md`、规范 v0.3 | 全部 |
+
+**各工单的验收要点**
+
+- **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
+- **T2**：判定顺序固定为 HIGH/CRITICAL → external_write → MEDIUM/local_write → LOW；
+  前两条即使带 grant 也 deny；grant 必须同时匹配 `tool_call_id` 与 `args_digest`。
+- **T3**：批准只执行一次；拒绝得到 `denied` 且循环继续；等待超时按拒绝处理并标 `reason=approval_timeout`；
+  等待中取消 → `cancelled` 且租约释放；审批事件不得含参数原文（只记摘要前 12 位）。
+- **T4**：`y` 执行、`n` 拒绝、空输入按拒绝；非交互模式默认拒绝；CLI 输出必须显示工具名、风险与参数摘要。
+- **T5**：只有 `side_effect=none` 且 `error.retryable` 才重试，次数有上限；
+  `run_command` 在外部取消时也要清理进程组（当前只在自身超时分支清理）；
+  超时统一映射为 `status=timeout`，不得吞掉外层 `CancelledError`。
+- **T6**：`sandbox_available=False` 时策略与文档都不得暗示已隔离；配置要求沙箱但不可用时**显式失败**。
+- **T7**：故障注入覆盖"审批前/中/后"三处；`security.md` 写清威胁模型与已知限制。
+
+**M2 退出条件**（规范 §13）与工单对应：
+
+| 验收条件 | 由哪些工单覆盖 |
+|---|---|
+| 高风险样例在无批准时不执行，批准与精确调用绑定 | T2、T3 |
+| 路径遍历、符号链接、超时、超大输出、遗留进程有自动化测试 | T5（超时/进程）、M1 已有（路径/输出） |
+| 非幂等操作不因瞬时错误被盲目重试 | T5 |
+| Sandbox 不可用时明确失败或按配置降级，不伪装已隔离 | T6 |
 
 ### 4.2 M3 Context Engineering
 
@@ -581,8 +616,8 @@ $ uv run pytest -q                    416 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1 完成（2026-11-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-九个工单全部关闭，416 个测试，规范回写为 v0.2。下一阶段是 M2（Policy 动态判定与审批）。
+当前进度：**M1 完成（2026-11-16），M2 已定稿待开工**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+M1 九个工单全部关闭，416 个测试，规范 v0.2。M2 的审批协议见 ADR-0006，七个工单见 §4.1。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -595,8 +630,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 8. ~~T8（CLI + 配置 + benchmark 种子）~~ → 已完成，证据见 §3.3。
 9. ~~T6（受限 `run_command`）~~ → 已完成，证据见 §3.3。
 10. ~~T9（规范回写 v0.2）~~ → 已完成，M1 关闭，退出条件对照见 §3.5。
-11. **下一步：M2 规划**——先把 §4.1 的范围展开成工单（审批通道、超时/取消/重试统一、故障注入），
-    再动代码。M2 开工前需要一次 ADR 讨论：审批如何在不引入持久化的前提下绑定调用。
+11. ~~M2 规划与审批协议~~ → ADR-0006 已定稿，工单见 §4.1。
+12. **下一步：M2-T1（审批领域类型与协议）**，随后 T2/T3 串行推进；T5 与 T6 可并行。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

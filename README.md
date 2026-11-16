@@ -3,9 +3,9 @@
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、
 上下文管理、状态恢复与可观测性。
 
-> **状态：M1 完成（2026-11-16）**
-> 九个工单全部关闭：模型—工具闭环、真实 Provider 适配器、CLI、离线 benchmark、受限命令工具，416 个测试。
-> 工程规范已回写为 v0.2。下一阶段是 M2（策略动态判定与审批）。
+> **状态：M1 完成，M2 已定稿（2026-11-16）**
+> M1 九个工单全部关闭：模型—工具闭环、真实 Provider 适配器、CLI、离线 benchmark、受限命令工具，416 个测试；规范 v0.2。
+> M2 的审批协议见 ADR-0006，七个工单见 [docs/plan.md](docs/plan.md) §4.1。
 > 里程碑与工单见 [docs/plan.md](docs/plan.md)。
 
 ## 文档
@@ -22,6 +22,7 @@
 | [docs/adr/0003](docs/adr/0003-provider-and-validation.md) | Provider 选型、Pydantic 单一来源、流式延后、token 估算 |
 | [docs/adr/0004](docs/adr/0004-conversation-concurrency.md) | 会话并发模型：一会话一活跃 run、租约键、fencing |
 | [docs/adr/0005](docs/adr/0005-run-termination.md) | 终止原因与 `LIMIT_REACHED` 终态 |
+| [docs/adr/0006](docs/adr/0006-approval-protocol.md) | 审批协议：三段式、授权绑定、硬拒绝不可覆盖 |
 | [AGENTS.md](AGENTS.md) | 在本书库工作的 Agent 规则 |
 
 ## 设计要点
