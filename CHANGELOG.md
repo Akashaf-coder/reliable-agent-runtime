@@ -1,0 +1,51 @@
+# Changelog
+
+本项目的对外可见变更。格式参考 [Keep a Changelog](https://keepachangelog.com/)，
+版本号遵循语义化版本；schema 与事件版本独立于包版本。
+
+## [Unreleased]
+
+### 计划中
+
+- M2：Policy 动态判定、审批通道、超时/取消/重试统一、故障注入测试。
+- M3：ContextEngine、工具输出裁剪与结构化压缩。
+- M4：SQLite 持久化、`commit()` 事务、租约与 fencing、resume。
+- M6：Skills、MCP、subagent、发布材料。
+
+## [0.1.0] — 2026-11-16
+
+M1「最小可运行 Runtime」功能面完成。本版本只用于内部验证，不发布到包索引。
+
+### 新增
+
+- 领域层：`Message` / `ToolCall` / `ModelResponse` / `ToolResult` / `RuntimeEvent` /
+  `ConversationState` 与 `RunStatus` 状态机，全部带构造期校验。
+- 错误分类：与工程规范 §7.3 一一对应的 `ErrorCode`，以及 `ToolError`、`ProviderError`。
+- Provider：`ModelProvider` 协议、可控的 `FakeProvider`（剧本、故障注入、请求录制）、
+  OpenAI-compatible 适配器（httpx，无供应商 SDK，有限重试）。
+- 工具：策略门控的 `InMemoryToolRegistry`、`read_file`、`search_text`、
+  受限 `run_command`（白名单 + 进程组清理）。
+- 循环：确定性 `DefaultAgentLoop`，支持步骤/工具次数/超时预算、协作式与任务级取消。
+- 会话并发：`ConversationGuard`，同一会话只允许一个活跃 run。
+- CLI：`rar ask`、`rar run --fixture`；配置支持 TOML + 环境变量覆盖。
+- 评测：离线 benchmark runner 与首个 case，5 类基于证据的断言。
+- 文档：工程规范 v0.2、架构与需求分解、ADR-0001…0005、benchmark 格式说明。
+
+### 变更（相对规范 v0.1）
+
+- 运行状态新增 `LIMIT_REACHED`，终止原因与状态一一对应（ADR-0005）。
+- 会话租约键由 `run_id` 改为 `conversation_id`，TTL 300s，提交时事务内 fencing（ADR-0004）。
+- `Persistence.save` + `append_event` 收敛为单次 `commit(state, expected_version, events)`（ADR-0002）。
+- `ToolResult.status` 新增 `unknown_outcome`，仅恢复流程可写（ADR-0002）。
+- 流式延后：`ModelProvider.stream()` 显式抛 `NotImplementedError`（ADR-0003）。
+- 校验栈确定为 Pydantic v2 单一来源、类型检查确定为 mypy（ADR-0003）。
+
+### 已知限制
+
+- 真实模型的 `rar ask` 未在本机验证（无可用凭据）；CLI 路径由 e2e 测试用 FakeProvider 覆盖。
+- 流式、审批、持久化、上下文压缩均未实现，分别属于 M2/M3/M4。
+- `run_command` 不是沙箱：参数守卫拒绝绝对路径与 `..`，但工作区内指向外部的符号链接仍可能被读到。
+- 写工具（patch、apply）未实现，属于 M5。
+
+[Unreleased]: https://github.com/Akashaf-coder/reliable-agent-runtime/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Akashaf-coder/reliable-agent-runtime/releases/tag/v0.1.0

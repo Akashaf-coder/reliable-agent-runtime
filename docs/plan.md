@@ -73,7 +73,7 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ✅ 2026-11-16 |
 | T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ✅ 2026-11-15 |
 | T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ✅ 2026-11-16 |
-| T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — | ⬜ 下一个 |
+| T9 | 规范回写 v0.2 | 把 ADR-0001…0005 的决议合入工程规范 | — | ✅ 2026-11-16 |
 
 ### 3.3 工单详情
 
@@ -486,13 +486,49 @@ $ uv run pytest -q               385 passed in 0.61s
 
 #### T9 规范回写 v0.2
 
+**状态：✅ 完成（2026-11-16）**
+
 - **目标**：消除 ADR 与规范的表述冲突，让规范重新成为唯一事实源。
 - **允许修改**：`docs/engineering-spec.md`、`CHANGELOG.md`
 - **验收**
-  - [ ] ADR-0001…0003 的决议已反映到规范对应章节，并在章首标注 `见 ADR-NNNN`
-  - [ ] 修正 §7.2 缺 `unknown_outcome`、§6.7 事务矛盾、§6.4 裸 `str` 状态
-  - [ ] 规范顶部状态更新为 `Draft v0.2` 并列出变更点
+  - [x] ADR-0001…0005 的决议已反映到规范对应章节，并在章首标注 `见 ADR-NNNN`
+  - [x] 修正 §7.2 缺 `unknown_outcome`、§6.7 事务矛盾、§6.4 裸 `str` 状态
+  - [x] 规范顶部状态更新为 `Draft v0.2` 并列出变更点
 - **注意**：只改文档，不改实现。
+
+**实际改动的章节**
+
+| 章节 | 改动 |
+|---|---|
+| 头部 | 状态 → `Draft v0.2`，新增「变更记录」表 |
+| §6.1 | 标注 ADR-0003；流式延后、模型请求幂等与重试边界 |
+| §6.2 | 状态机加 `LIMIT_REACHED`；终止原因 → 状态映射表；预算耗尽的合成结果；会话互斥 |
+| §6.3 | `input_schema` 由参数模型导出；M1 扁平 schema 约束 |
+| §6.4 | `status: RunStatus` 枚举；`RUNNING→RUNNING` 自反；`WAITING_APPROVAL` 不可直接完成 |
+| §6.7 | `commit(state, expected_version, events)`；租约表与 fencing |
+| §7.2 | `unknown_outcome` 与三条不变量；`error.details` 必须让模型可见 |
+| §7.3 | `timeout` 的默认可重试性改为「默认否，可显式放开」 |
+| §8.1 | Medium 的配置允许通道（M1 形态 + 与 M2 审批的差别） |
+| §8.3 | `run_command` 的具体边界，含「不是沙箱」的明确声明 |
+| §10.2 | 工具调用状态机补 `UNKNOWN_OUTCOME` |
+| §11.1 | Pydantic v2、mypy、Typer、HTTPX 从「二选一」改为「已选定」 |
+| §12 | 目录树按实际结构重写，标注 benchmark 逻辑位置 |
+| §13 | M1 验收补 `LIMIT_REACHED` 与 benchmark 命令 |
+| 附录 A | 补 `command_allowlist`、`allowed_medium_tools`；说明配置由 schema 校验 |
+| §19 | 新增「已接受的 ADR」索引与取代关系 |
+
+**交付物**
+
+- `docs/engineering-spec.md` v0.2（1137 → 1272 行）
+- `CHANGELOG.md`（首次创建，记录 0.1.0 的新增、变更与已知限制）
+
+**证据**
+
+```text
+$ git diff --stat -- src tests        # 只改文档，未动实现
+（空）
+$ uv run pytest -q                    416 passed
+```
 
 ### 3.4 工具链决策（已定，2026-11-11）
 
@@ -545,8 +581,8 @@ $ uv run pytest -q               385 passed in 0.61s
 
 ## 6. 进度与下一步
 
-当前进度：**T1–T8 完成（2026-11-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-M1 功能面已齐：闭环、真实 Provider、CLI、benchmark、受限命令工具，416 个测试。**只剩 T9（规范回写 v0.2）**。
+当前进度：**M1 完成（2026-11-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+九个工单全部关闭，416 个测试，规范回写为 v0.2。下一阶段是 M2（Policy 动态判定与审批）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -558,7 +594,27 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 7. ~~T7（OpenAI-compatible 适配器）~~ → 已完成，证据见 §3.3；真实端点冒烟待有密钥时手动跑。
 8. ~~T8（CLI + 配置 + benchmark 种子）~~ → 已完成，证据见 §3.3。
 9. ~~T6（受限 `run_command`）~~ → 已完成，证据见 §3.3。
-10. **最后一步：T9（规范回写 v0.2）**——把 ADR-0001…0005 与 T2–T8 收敛的语义并回规范，然后关闭 M1。
+10. ~~T9（规范回写 v0.2）~~ → 已完成，M1 关闭，退出条件对照见 §3.5。
+11. **下一步：M2 规划**——先把 §4.1 的范围展开成工单（审批通道、超时/取消/重试统一、故障注入），
+    再动代码。M2 开工前需要一次 ADR 讨论：审批如何在不引入持久化的前提下绑定调用。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。
+
+## 3.5 M1 退出条件对照（2026-11-16）
+
+规范 §13 的 M1 验收五条，逐条给出证据：
+
+| # | 验收条件 | 证据 | 状态 |
+|---|---|---|---|
+| 1 | Agent 能在示例仓库中读取、搜索并回答代码问题 | `rar run --fixture benchmarks/cases/m1_repo_qa.yaml` → PASS（search_text + read_file + 答复） | ✅ |
+| 2 | FakeProvider 可确定性驱动「模型—工具—模型—完成」闭环 | `tests/unit/test_agent_loop.py`、`tests/e2e/test_fake_loop.py` | ✅ |
+| 3 | 未知工具、错误参数、工具失败、步骤上限和取消均有结构化结果 | 同上 + `tests/integration/test_command.py`、`test_fs_scope.py` | ✅ |
+| 4 | Provider 与 Tool 可替换，核心测试不访问真实网络 | 契约套件 5 条 × 2 个 Provider 实现；`tests/conftest.py` 默认禁用网络 | ✅ |
+| 5 | README 能让新环境完成安装和演示；CI 执行 lint、type check、tests | README 快速开始 + 演示实跑输出；CI 四道门禁全绿 | ✅ |
+
+**未验证项（不阻塞 M1 关闭，但必须记录）**：
+
+- 真实模型的 `rar ask` 实跑（本机无凭据）。CLI 路径由 e2e 测试用 FakeProvider 覆盖，
+  真实端点的响应差异仍需一次实跑确认。
+- `run_command` 的符号链接逃逸：已知限制，M2 用沙箱处理。

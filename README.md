@@ -3,9 +3,9 @@
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、
 上下文管理、状态恢复与可观测性。
 
-> **状态：M1 功能面完成（T1–T8，2026-11-16）**
-> 模型—工具闭环、真实 Provider 适配器、CLI、离线 benchmark、受限命令工具已就位，416 个测试。
-> 剩余：T9（规范回写 v0.2）。
+> **状态：M1 完成（2026-11-16）**
+> 九个工单全部关闭：模型—工具闭环、真实 Provider 适配器、CLI、离线 benchmark、受限命令工具，416 个测试。
+> 工程规范已回写为 v0.2。下一阶段是 M2（策略动态判定与审批）。
 > 里程碑与工单见 [docs/plan.md](docs/plan.md)。
 
 ## 文档
@@ -16,6 +16,7 @@
 | [docs/architecture.md](docs/architecture.md) | 分层架构、运行时序、状态机、需求分解矩阵 |
 | [docs/plan.md](docs/plan.md) | 里程碑范围承诺、M1 工单拆分、风险登记 |
 | [docs/benchmarks.md](docs/benchmarks.md) | benchmark case 格式、断言类型与新增方法 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更与已知限制 |
 | [docs/adr/0001](docs/adr/0001-core-boundaries.md) | 分层、Protocol 归属、`ToolContext` / `PolicyContext` |
 | [docs/adr/0002](docs/adr/0002-persistence-and-resume.md) | 状态机、`commit` 事务语义、副作用恢复 |
 | [docs/adr/0003](docs/adr/0003-provider-and-validation.md) | Provider 选型、Pydantic 单一来源、流式延后、token 估算 |

@@ -1,10 +1,17 @@
 # Reliable Agent Runtime 工程规范
 
 > 用途：作为产品需求、技术设计、Coding Agent 工作约定和里程碑验收的单一事实来源（SSOT）。  
-> 状态：Draft v0.1  
+> 状态：Draft v0.2（2026-11-16，M1 完成后按 ADR 与实现回写）  
 > 适用对象：项目维护者、贡献者、AI Coding Agent  
 > 实现语言：Python  
 > 更新规则：接口、范围或关键技术决策发生变化时，先更新本文或新增 ADR，再修改实现。
+
+## 变更记录
+
+| 版本 | 日期 | 变更 |
+|---|---|---|
+| v0.2 | 2026-11-16 | 按 ADR-0001…0005 与 M1 实现回写：Protocol 归属、Persistence 事务、`unknown_outcome`、租约键与 fencing、`LIMIT_REACHED` 终态、流式延后、Pydantic 单一来源、命令工具边界 |
+| v0.1 | 2026-11-11 | 初稿 |
 
 ---
 
@@ -149,6 +156,8 @@ class ModelResponse:
 
 ### 6.1 ModelProvider
 
+> 决策：M1 落地 OpenAI-compatible 适配器；校验用 Pydantic v2 单一来源；流式延后。见 ADR-0003。
+
 职责：把统一模型请求转换成供应商调用，再返回供应商无关的响应/事件。
 
 ```python
@@ -172,6 +181,9 @@ class ModelProvider(Protocol):
 - `request_id` 在重试期间保持不变；每次尝试另有 `attempt_id` 记录在 tracing 中。
 - 只重试明确可重试错误，并遵守有限次数与退避策略。
 - 流式事件必须能归并成与非流式响应语义等价的 `ModelResponse`。
+  **M1–M2 不实现流式**：`stream()` 保留在协议中，所有实现必须显式抛 `NotImplementedError`，
+  不得返回空流伪装支持（ADR-0003 §4）；真实流式契约由实现时的 ADR 定稿。
+- 模型请求视为幂等：429、5xx、连接错误与超时可有限重试；参数错误、鉴权失败、审批等待不重试（ADR-0003 §6）。
 - 不在 Provider 内执行工具、修改会话或决定循环终止。
 
 ### 6.2 AgentLoop
@@ -193,14 +205,32 @@ class AgentLoop(Protocol):
     ) -> "RunResult": ...
 ```
 
-建议状态：
+状态（ADR-0005）：
 
-`CREATED -> RUNNING -> WAITING_APPROVAL | COMPLETED | FAILED | CANCELLED`
+```text
+CREATED -> RUNNING -> WAITING_APPROVAL | COMPLETED | LIMIT_REACHED | FAILED | CANCELLED
+```
+
+终止原因是可机器判定的枚举，且**唯一决定运行状态**：
+
+| `termination` | 状态 |
+|---|---|
+| `final_answer` | `COMPLETED` |
+| `max_steps` / `max_tool_calls` / `deadline` | `LIMIT_REACHED` |
+| `cancelled` | `CANCELLED` |
+| `failed` | `FAILED` |
+
+`LIMIT_REACHED` 与 `COMPLETED` 分开，是为了不让「预算用完」污染成功率与失败率统计，
+也为了让 M4 能区分「值得续做」与「需要排查」。
 
 契约与不变量：
 
 - 每一步在调用外部系统前写入意图事件，完成后写入结果事件。
-- 达到步骤、工具次数、时间或上下文限制时，产生明确终止原因。
+- 达到步骤、工具次数、时间或上下文限制时，产生明确终止原因并落入 `LIMIT_REACHED`。
+- 预算耗尽时，assistant 消息里未执行的工具调用必须补一条 `status=cancelled` 的合成结果，
+  消息内容明确写「未执行」，不得留下悬空调用（ADR-0005 §4）。
+- 同一 `conversation` 同一时刻只允许一个活跃 run；第二个请求 fail-closed 抛 `ConversationBusyError`，
+  不排队、不静默降级（ADR-0004）。
 - 一条 assistant 工具调用必须对应一条带相同 `tool_call_id` 的工具结果。
 - 等待审批不是失败；恢复后继续原调用，不新建语义不同的调用。
 - 取消应尽快向 Provider 和 Tool 执行器传播。
@@ -230,6 +260,8 @@ class ToolRegistry(Protocol):
 
 - 工具名唯一；重复注册立即失败。
 - 执行前使用工具 schema 校验参数，拒绝额外字段的策略由工具明确声明。
+- `input_schema` 由参数模型导出（M1 用 Pydantic v2），schema 与校验共用同一来源；
+  M1 约定参数不嵌套（无 `$defs`/`$ref`），且必须 `additionalProperties: false`（ADR-0003 §2）。
 - 未知工具不执行，返回结构化 `tool_not_found`。
 - Registry 不绕过 Policy；对外只暴露经策略门控的调用入口。
 - 工具描述必须说明适用范围、参数、输出和副作用，不能依赖隐藏 prompt 修复歧义。
@@ -243,7 +275,7 @@ class ToolRegistry(Protocol):
 class ConversationState:
     conversation_id: str
     run_id: str
-    status: str
+    status: RunStatus          # 枚举，不是裸 str
     messages: list[Message]
     step: int = 0
     pending_approval: str | None = None
@@ -255,7 +287,11 @@ class ConversationState:
 契约：
 
 - 只能通过命名方法改变关键状态，例如 `append_message`、`begin_step`、`complete`。
+  `status` 是 `RunStatus` 枚举（含 `LIMIT_REACHED`），非法转换抛领域错误。
 - 状态转换需校验；终态不能重新进入 `RUNNING`，恢复操作需创建新 run 或显式 resume 事件。
+- `RUNNING -> RUNNING` 是合法的自反转换，专用于崩溃后的原地 resume（ADR-0002 §5）。
+- `WAITING_APPROVAL` 不能直接完成，必须先解决审批回到 `RUNNING`；它只能被失败或取消直接终止。
+- 一条会话同一时刻只有一个活跃 run（ADR-0004）；并发需求通过新会话或后续的 fork 表达。
 - `version` 用于乐观并发控制；保存旧版本应冲突而非覆盖。
 - `facts` 只存可序列化、结构化、重建运行所需的数据。
 
@@ -326,8 +362,13 @@ class Policy(Protocol):
 ```python
 class Persistence(Protocol):
     async def load(self, conversation_id: str) -> ConversationState | None: ...
-    async def save(self, state: ConversationState, expected_version: int) -> int: ...
-    async def append_event(self, event: "RuntimeEvent") -> None: ...
+    async def commit(
+        self,
+        state: ConversationState,
+        expected_version: int,
+        events: Sequence["RuntimeEvent"],
+    ) -> int: ...                       # 单事务内完成：版本校验 + 状态写入 + 事件追加
+    async def append_events(self, events: Sequence["RuntimeEvent"]) -> None: ...  # 仅遥测
     async def claim_tool_call(self, record: "ToolCallRecord") -> "ClaimResult": ...
     async def complete_tool_call(self, call_id: str, result: "ToolResult") -> None: ...
 ```
@@ -335,7 +376,20 @@ class Persistence(Protocol):
 契约：
 
 - M4 默认实现为 SQLite；事务边界必须有测试。
-- 事件追加和关键状态更新应在可行范围内共用事务。
+- 事件追加和关键状态更新必须在**同一个** `commit()` 事务内完成；不再提供"分别写状态与事件"的入口（ADR-0002 §1）。
+- 会话级租约（ADR-0004）：
+
+  ```sql
+  CREATE TABLE conversation_turn_lease (
+      conversation_id TEXT PRIMARY KEY,   -- lineage root，不是 run_id
+      holder          TEXT NOT NULL,      -- "<run_id>:<pid>:<nonce>"
+      acquired_at     REAL NOT NULL,
+      expires_at      REAL NOT NULL
+  );
+  ```
+
+  TTL 默认 300s 并需续租；过期或持有进程已死才可回收。`commit()` 必须在同一事务内校验
+  holder，不匹配即抛 `LeaseLostError` 并拒写（fencing），不允许"开始时检查一次、之后假定持有"。
 - `tool_call_id` 唯一；重复 claim 返回既有状态，不能重复执行。
 - 数据库迁移有版本号、向前迁移测试和备份说明。
 - 序列化格式带 schema version；未知版本应拒绝加载并提供可诊断错误。
@@ -393,7 +447,9 @@ class Tracer(Protocol):
 @dataclass(frozen=True)
 class ToolResult:
     call_id: str
-    status: Literal["success", "error", "denied", "cancelled", "timeout"]
+    status: Literal[
+        "success", "error", "denied", "cancelled", "timeout", "unknown_outcome"
+    ]
     output: Any | None = None
     error: "ToolError | None" = None
     truncated: bool = False
@@ -409,6 +465,13 @@ class ToolError:
 
 工具结果必须可序列化。给模型的错误信息应足够采取下一步，但不得包含调用栈、密钥或无界输出；完整诊断可在脱敏日志中保存。
 
+不变量：
+
+- `success` 当且仅当 `error is None`；`error`/`denied`/`cancelled`/`timeout` 必须携带 `ToolError`。
+- `unknown_outcome` 表示「调用已发出但结果不可知」，**只能由恢复流程写入**，工具实现不得返回；
+  带此状态的记录在恢复时强制转人工，禁止自动重放（ADR-0002 §2）。
+- `error.details` 会被渲染进工具消息供模型自我修正，因此必须是**有界**结构化数据。
+
 ### 7.3 标准错误分类
 
 | 错误码 | 含义 | 默认可重试 |
@@ -418,7 +481,7 @@ class ToolError:
 | `permission_denied` | 策略拒绝 | 否 |
 | `approval_required` | 等待用户批准 | 否 |
 | `path_out_of_scope` | 路径越界 | 否 |
-| `timeout` | 超过执行时间 | 视工具而定 |
+| `timeout` | 超过执行时间 | 默认否，工具可显式放开 |
 | `cancelled` | 用户或运行取消 | 否 |
 | `rate_limited` | 外部服务限流 | 是，有限重试 |
 | `transient_failure` | 暂时性依赖失败 | 是，有限重试 |
@@ -446,6 +509,20 @@ class ToolError:
 
 风险由“工具类型 + 实际参数 + 当前作用域”共同决定，不能只看工具名。
 
+Medium 的“按项目配置允许”在 M1 的落地方式（ADR-0004 之后的第一版）：
+
+```toml
+[policy]
+allowed_medium_tools = ["run_command"]   # 默认空集 = 一律 fail-closed
+[tools]
+command_allowlist = ["ls", "cat", "wc"]
+```
+
+- 只有被显式列出的中风险工具才会放行，且**只有被显式列出时才注册**，避免给模型暴露
+  “调了也会被拒”的工具。
+- 这不是审批：没有运行时人工确认，也没有绑定 `args_digest` 的授权记录。M2 用真正的审批替换它，
+  且配置通道可以保留为“预批准”或直接删除。
+
 ### 8.2 文件系统
 
 - 将工作区根目录解析为真实路径，防止 `..`、符号链接和路径前缀绕过。
@@ -460,6 +537,16 @@ class ToolError:
 - 子进程取消时处理整个进程组，避免遗留进程。
 - 命令文本不是充分的安全边界；M2 引入容器/沙箱作为附加隔离层。
 - 不向模型或日志暴露完整环境变量。
+
+M1 的落地形态（`run_command`，Medium + local_write）：
+
+- 只接受参数数组，代码中不存在 `shell=True` 路径；`;`、`|`、`$()` 都只是普通字符。
+- 命令白名单默认 `ls`/`cat`/`head`/`tail`/`wc`；解释器（`python3`、`pytest`）默认不在名单内。
+- 参数守卫拒绝绝对路径、`..` 段与 NUL 字符。**这是尽力而为**：工作区内指向外部的符号链接
+  仍可能被读到，需要在文档里明说，而不是假装已隔离。
+- 超时用 `killpg` 杀整个进程组（`start_new_session=True`），避免孙进程遗留。
+- 子进程只继承白名单环境变量（`PATH`、`HOME`、`LANG`、`LC_ALL`、`TERM`、`TMPDIR`）。
+- 非零退出码映射为 `execution_failed`，并把有界输出放进 `error.details` 供模型自我修正。
 
 ### 8.4 网络与秘密
 
@@ -543,6 +630,7 @@ PROPOSED -> APPROVAL_PENDING -> APPROVED -> CLAIMED -> RUNNING
                                             |          +-> SUCCEEDED
                                             |          +-> FAILED
                                             |          +-> CANCELLED
+                                            |          +-> UNKNOWN_OUTCOME  # 只能由恢复流程写入
                                             +-> ALREADY_CLAIMED
 ```
 
@@ -552,6 +640,9 @@ PROPOSED -> APPROVAL_PENDING -> APPROVED -> CLAIMED -> RUNNING
 - 本地唯一 claim + 结果记录；
 - 操作前后状态探测与人工确认；
 - 明确标记为 `unknown_outcome`，恢复时禁止自动重放。
+
+`UNKNOWN_OUTCOME` 与 `ToolResult.status` 中的同名值对应（ADR-0002 §2）；
+它表示「调用已发出、结果不可知」，工具实现不得返回，只能由恢复流程根据崩溃点推断写入。
 
 ### 10.3 恢复算法
 
@@ -571,13 +662,13 @@ PROPOSED -> APPROVAL_PENDING -> APPROVED -> CLAIMED -> RUNNING
 - Python 3.12+；
 - `asyncio`：异步 I/O 与取消传播；
 - `typing.Protocol`、`dataclasses`：核心接口与实体；
-- Pydantic v2 或 `jsonschema`：外部边界与工具参数校验（二选一并写 ADR）；
-- HTTPX：模型/外部 HTTP 适配；
+- Pydantic v2：外部边界与工具参数校验（**已选定**，见 ADR-0003 §2；M6 引入纯 JSON Schema 工具时再补兜底路径）；
+- HTTPX：模型/外部 HTTP 适配（不引入供应商 SDK）；
 - SQLite：M4 默认持久化；
-- Typer（可选）：CLI；
+- Typer：CLI（M1 已使用）；
 - pytest、pytest-asyncio：测试；
 - Ruff：lint/format；
-- mypy 或 Pyright：静态类型检查（二选一）；
+- mypy（**已选定**，`strict = true`）：静态类型检查；
 - `uv`：依赖和虚拟环境管理（若团队环境不适用，可用标准替代并记录）。
 
 ### 11.2 依赖政策
@@ -594,38 +685,61 @@ reliable-agent-runtime/
 ├── pyproject.toml
 ├── uv.lock
 ├── README.md
-├── LICENSE
+├── CHANGELOG.md
 ├── AGENTS.md
 ├── .env.example
 ├── docs/
 │   ├── engineering-spec.md
 │   ├── architecture.md
-│   ├── security.md
 │   ├── benchmarks.md
+│   ├── plan.md
+│   ├── security.md          # M2 交付
 │   └── adr/
 │       ├── 0000-template.md
-│       └── 0001-core-boundaries.md
+│       ├── 0001-core-boundaries.md
+│       ├── 0002-persistence-and-resume.md
+│       ├── 0003-provider-and-validation.md
+│       ├── 0004-conversation-concurrency.md
+│       └── 0005-run-termination.md
 ├── src/reliable_agent/
-│   ├── domain/
-│   │   ├── messages.py
-│   │   ├── state.py
+│   ├── domain/              # 实体、状态机、错误、事件、Protocol（仅标准库）
+│   │   ├── context.py
+│   │   ├── digest.py
+│   │   ├── errors.py
 │   │   ├── events.py
-│   │   ├── tools.py
-│   │   └── errors.py
+│   │   ├── ids.py
+│   │   ├── messages.py
+│   │   ├── policy.py
+│   │   ├── protocols.py
+│   │   ├── risk.py
+│   │   ├── state.py
+│   │   └── tools.py
 │   ├── application/
 │   │   ├── agent_loop.py
-│   │   ├── context_engine.py
+│   │   ├── conversation_guard.py
+│   │   ├── event_sinks.py
 │   │   ├── policy.py
-│   │   └── services.py
+│   │   ├── services.py
+│   │   ├── tool_registry.py
+│   │   └── context_engine.py      # M3
 │   ├── infrastructure/
 │   │   ├── providers/
-│   │   ├── persistence/
-│   │   ├── tracing/
-│   │   ├── sandbox/
-│   │   └── tools/
+│   │   │   ├── fake.py
+│   │   │   └── openai_compat.py
+│   │   ├── tools/
+│   │   │   ├── base.py
+│   │   │   ├── paths.py
+│   │   │   ├── fs.py
+│   │   │   ├── search.py
+│   │   │   └── command.py
+│   │   ├── persistence/           # M4
+│   │   ├── tracing/               # M4
+│   │   └── sandbox/               # M2（可选 extra）
+│   ├── benchmarks/
+│   │   ├── case.py
+│   │   └── runner.py
 │   ├── interfaces/
-│   │   ├── cli.py
-│   │   └── api.py
+│   │   └── cli.py
 │   └── config.py
 ├── tests/
 │   ├── unit/
@@ -633,15 +747,17 @@ reliable-agent-runtime/
 │   ├── integration/
 │   ├── e2e/
 │   ├── fixtures/
-│   └── failure_injection/
+│   └── failure_injection/         # M2/M4
 ├── benchmarks/
 │   ├── cases/
-│   ├── runners/
-│   ├── scorers/
-│   └── baselines/
+│   └── baselines/                 # 首次基线后
 ├── examples/
+│   └── small_repo/
 └── scripts/
 ```
+
+> v0.2 说明：benchmark 的**逻辑**放在 `src/reliable_agent/benchmarks/`（CLI 需要 import 它），
+> 仓库根的 `benchmarks/` 只放 case 与基线数据。这是对原目录树的修正。
 
 M1 只创建当前需要的目录，避免一次性生成空模块。
 
@@ -666,7 +782,8 @@ M1 只创建当前需要的目录，避免一次性生成空模块。
 
 - Agent 能在示例仓库中读取、搜索并回答代码问题。
 - FakeProvider 可确定性驱动“模型—工具—模型—完成”闭环。
-- 未知工具、错误参数、工具失败、步骤上限和取消均有结构化结果。
+- 未知工具、错误参数、工具失败、步骤上限和取消均有结构化结果；预算耗尽落 `LIMIT_REACHED`（ADR-0005）。
+- 一条 `rar run --fixture <case>` 命令能确定性重放 benchmark case 并给出证据。
 - Provider 与 Tool 可替换，核心测试不访问真实网络。
 - README 能让新环境完成安装和演示；CI 执行 lint、type check 和 tests。
 
@@ -989,7 +1106,19 @@ Coding Agent 必须：
 - 改变 checkpoint、一致性或幂等语义；
 - 接受难以逆转的兼容性/性能权衡。
 
-### 19.2 ADR 模板
+### 19.2 已接受的 ADR
+
+| ADR | 主题 | 被哪部分实现引用 |
+|---|---|---|
+| [0001](adr/0001-core-boundaries.md) | 分层、Protocol 归属、`ToolContext` / `PolicyContext` 字段 | 全项目 |
+| [0002](adr/0002-persistence-and-resume.md) | 状态机、`commit` 事务、`unknown_outcome`、恢复归属 | M4（部分 §5 被 0004 取代） |
+| [0003](adr/0003-provider-and-validation.md) | Provider 选型、Pydantic 单一来源、流式延后、token 估算 | §6.1、§7.1、§11.1 |
+| [0004](adr/0004-conversation-concurrency.md) | 会话并发：一会话一活跃 run、租约键、fencing | §6.2、§6.7 |
+| [0005](adr/0005-run-termination.md) | 终止原因与 `LIMIT_REACHED` 终态 | §6.2、§7.2、§10.2 |
+
+ADR 记录决策，不替代实现文档。改变已接受的决策时新增 ADR，并在双方标注取代关系。
+
+### 19.3 ADR 模板
 
 ```markdown
 # ADR-NNNN：标题
@@ -1093,10 +1222,12 @@ read_roots = ["."]
 write_roots = ["."]
 default_timeout_seconds = 30
 max_output_bytes = 200000
+command_allowlist = []          # 空 = 使用内置窄白名单
 
 [policy]
 default = "deny"
 require_approval_for = ["delete", "external_write", "install_dependency"]
+allowed_medium_tools = []       # M1：按项目配置允许的中风险工具（默认空 = 全部 fail-closed）
 
 [persistence]
 backend = "sqlite"
@@ -1108,6 +1239,10 @@ redact_secrets = true
 ```
 
 配置键在实现前只是建议；一旦发布，需由 schema 校验并纳入兼容性管理。
+
+v0.2 起，已实现的键由 `reliable_agent/config.py` 的 Pydantic 模型校验：
+未知字段、越界数值、配置文件里出现 `api_key` 都会直接报错并指出字段。
+密钥只从环境变量 `RAR_PROVIDER_API_KEY` 读取。
 
 ## 附录 B：项目级 `AGENTS.md` 最小模板
 
