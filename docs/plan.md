@@ -70,10 +70,10 @@ T5 与 T3 可并行；T7 只依赖 T3。
 | T3 | Provider 协议 + FakeProvider + 契约测试 | 可脚本化、可录请求、可注入错误 | 验收第 2、4 条 | ✅ 2026-11-11 |
 | T4 | 确定性 AgentLoop | 状态机、`tool_call_id` 配对、限制与取消、会话互斥 | 验收第 2、3 条 | ✅ 2026-11-14 |
 | T5 | ToolRegistry + `read_file` / `search_text` | schema 校验、路径作用域、输出上限 | 验收第 1、3 条 | ✅ 2026-11-14 |
-| T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ⬜ 下一个 |
+| T6 | 受限 `run_command` | 参数数组、超时、输出上限、进程组清理 | 验收第 3 条 | ✅ 2026-11-16 |
 | T7 | OpenAI-compatible 适配器 | 请求映射、tool_calls 解析、可重试判定 | 验收第 4 条 | ✅ 2026-11-15 |
 | T8 | CLI + 配置 + E2E + 首个 benchmark case | 用户可执行的演示 | 验收第 1、5 条 | ✅ 2026-11-16 |
-| T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — | ⬜ |
+| T9 | 规范回写 v0.2 | 把 ADR-0001…0003 的决议合入工程规范 | — | ⬜ 下一个 |
 
 ### 3.3 工单详情
 
@@ -325,15 +325,49 @@ $ uv run pytest -q               285 passed in 0.84s
 
 #### T6 受限 `run_command`
 
+**状态：✅ 完成（2026-11-16）**
+
 - **目标**：给 M1 一个受控的命令能力，且**不依赖尚未实现的审批**。
 - **允许修改**：`src/reliable_agent/infrastructure/tools/command.py`、`tests/integration/test_command.py`
 - **验收**
-  - [ ] 只接受参数数组；`shell=True` 路径不存在于代码中
-  - [ ] M1 以**命令白名单 + 工作区 cwd 约束**替代审批（白名单可配置，默认极窄）
-  - [ ] 超时触发后杀死**整个进程组**，测试断言无遗留子进程
-  - [ ] stdout/stderr 合并、按字节上限截断、非零退出码映射为 `execution_failed`
-  - [ ] 子进程环境变量按允许列表传入，不继承完整 `os.environ`
+  - [x] 只接受参数数组；`shell=True` 路径不存在于代码中（AST 测试守着）
+  - [x] M1 以**命令白名单 + 工作区 cwd 约束**替代审批（白名单可配置，默认极窄）
+  - [x] 超时触发后杀死**整个进程组**，测试断言无遗留子进程
+  - [x] stdout/stderr 合并、按字节上限截断、非零退出码映射为 `execution_failed`
+  - [x] 子进程环境变量按允许列表传入，不继承完整 `os.environ`
 - **必须运行**：`pytest tests/integration/test_command.py`
+
+**交付内容**
+
+| 文件 | 内容 |
+|---|---|
+| `infrastructure/tools/command.py` | `RunCommandTool`：白名单、参数守卫、超时、进程组清理 |
+| `application/policy.py` | `allowed_medium_tools`：规范 §8.1 的"按项目配置允许"通道 |
+| `domain/policy.py` | 新增 `CONFIGURED_MEDIUM_ALLOWED` 原因码 |
+| `config.py` | `[policy] allowed_medium_tools` 与 `[tools] command_allowlist`，并交叉校验 |
+| `application/services.py` | 仅在显式允许时注册命令工具 |
+| `tests/integration/test_command.py` | 18 条：白名单、路径守卫、超时、进程组、环境变量 |
+
+**实际执行证据**
+
+```text
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   78 files already formatted
+$ uv run mypy src tests          Success: no issues found in 71 source files
+$ uv run pytest -q               416 passed in 1.30s
+```
+
+**实现中的四个决定**
+
+1. **不把 `run_command` 谎报成低风险**：它声明的就是 `MEDIUM` + `LOCAL_WRITE`。
+   放行靠 `[policy] allowed_medium_tools = ["run_command"]`——这正是规范 §8.1 对 Medium
+   "按项目配置允许"的第二种处置，而不是伪造风险等级。
+2. **未允许时不注册**：模型看不到"调了也会被拒"的工具，减少无效调用。
+   配置里写了 `command_allowlist` 却没允许工具，加载时直接报错。
+3. **进程组而不是进程**：`start_new_session=True` + `killpg`，因为 `python3 -c "..."`
+   这类命令会派生子进程，只杀父进程会留下孤儿。测试用 `pgrep -f <marker>` 验证。
+4. **参数守卫是尽力而为**：拒绝绝对路径与 `..`，但工作区内的符号链接仍可能指向外面。
+   这一点写进了模块 docstring——M1 是分层防护，不是沙箱。
 
 #### T7 OpenAI-compatible 适配器
 
@@ -511,8 +545,8 @@ $ uv run pytest -q               385 passed in 0.61s
 
 ## 6. 进度与下一步
 
-当前进度：**T1–T5、T7、T8 完成（2026-11-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-闭环、真实 Provider、CLI 与离线 benchmark 就位，385 个测试。M1 还差 T6（命令工具）与 T9（规范回写）。
+当前进度：**T1–T8 完成（2026-11-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+M1 功能面已齐：闭环、真实 Provider、CLI、benchmark、受限命令工具，416 个测试。**只剩 T9（规范回写 v0.2）**。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -523,7 +557,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 6. ~~T4（确定性 AgentLoop）~~ → 已完成，证据见 §3.3。
 7. ~~T7（OpenAI-compatible 适配器）~~ → 已完成，证据见 §3.3；真实端点冒烟待有密钥时手动跑。
 8. ~~T8（CLI + 配置 + benchmark 种子）~~ → 已完成，证据见 §3.3。
-9. **下一工单：T6（受限 `run_command`）**，然后 T9 回写规范并收尾 M1。
+9. ~~T6（受限 `run_command`）~~ → 已完成，证据见 §3.3。
+10. **最后一步：T9（规范回写 v0.2）**——把 ADR-0001…0005 与 T2–T8 收敛的语义并回规范，然后关闭 M1。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

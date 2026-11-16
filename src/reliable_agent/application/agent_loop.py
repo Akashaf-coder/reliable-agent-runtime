@@ -384,6 +384,9 @@ class DefaultAgentLoop:
                 "message": result.error.message,
                 "retryable": result.error.retryable,
             }
+            if result.error.details:
+                # 命令输出、退出码这类证据必须让模型看到，否则无法自我修正。
+                payload["error"]["details"] = dict(result.error.details)
         else:
             payload["output"] = result.output
         rendered = json.dumps(payload, ensure_ascii=False, default=str)

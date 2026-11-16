@@ -12,6 +12,8 @@ M2 会用"工具类型 + 参数 + 作用域"的动态判定替换本实现，但
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from reliable_agent.domain.context import PolicyContext
 from reliable_agent.domain.messages import ToolCall
 from reliable_agent.domain.policy import PolicyDecision, PolicyReason, PolicyResult
@@ -19,7 +21,15 @@ from reliable_agent.domain.risk import Risk, SideEffect
 
 
 class StaticRiskPolicy:
-    """按静态声明分层的 M1 策略。"""
+    """按静态声明分层的 M1 策略。
+
+    `allowed_medium_tools` 是"按项目配置允许"的窄通道（规范 §8.1 对 Medium 的第二种处置）：
+    默认空集，只有操作者显式列出的中风险工具才会放行。它不是审批——
+    运行时没有人工确认，也没有绑定 `args_digest` 的授权记录，M2 会用真正的审批替换它。
+    """
+
+    def __init__(self, *, allowed_medium_tools: Sequence[str] = ()) -> None:
+        self._allowed_medium = frozenset(allowed_medium_tools)
 
     async def evaluate(self, call: ToolCall, ctx: PolicyContext) -> PolicyResult:
         risk = ctx.declared_risk
@@ -42,6 +52,13 @@ class StaticRiskPolicy:
             )
 
         if risk is Risk.MEDIUM or side_effect is SideEffect.LOCAL_WRITE:
+            if call.name in self._allowed_medium:
+                return PolicyResult(
+                    PolicyDecision.ALLOW,
+                    PolicyReason.CONFIGURED_MEDIUM_ALLOWED,
+                    f"工具 {call.name} 由项目配置显式允许（M1 窄通道，M2 改为审批）",
+                    constraints={"tool": call.name, "risk": risk.value},
+                )
             return PolicyResult(
                 PolicyDecision.REQUIRE_APPROVAL,
                 PolicyReason.RISK_REQUIRES_APPROVAL,

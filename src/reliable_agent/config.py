@@ -13,9 +13,9 @@ import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from reliable_agent.domain.context import ToolRuntimeConfig
 from reliable_agent.domain.state import RunLimits
@@ -65,6 +65,13 @@ class RuntimeSettings(BaseModel):
     max_tool_calls: int | None = Field(default=None, ge=1)
 
 
+class PolicySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 规范 §8.1：Medium 风险可按项目配置允许。默认空集 = 一律 fail-closed。
+    allowed_medium_tools: list[str] = Field(default_factory=list)
+
+
 class ToolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -72,6 +79,8 @@ class ToolSettings(BaseModel):
     write_roots: list[str] = Field(default_factory=lambda: ["."])
     default_timeout_seconds: float = Field(default=30.0, gt=0)
     max_output_bytes: int = Field(default=200_000, ge=1024)
+    # 空列表表示使用工具内置的窄白名单。
+    command_allowlist: list[str] = Field(default_factory=list)
 
     def to_runtime_config(self) -> ToolRuntimeConfig:
         return ToolRuntimeConfig(
@@ -86,6 +95,16 @@ class Settings(BaseModel):
     provider: ProviderSettings = Field(default_factory=ProviderSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     tools: ToolSettings = Field(default_factory=ToolSettings)
+    policy: PolicySettings = Field(default_factory=PolicySettings)
+
+    @model_validator(mode="after")
+    def _consistent_command_config(self) -> Self:
+        if self.tools.command_allowlist and "run_command" not in (self.policy.allowed_medium_tools):
+            raise ValueError(
+                "配置了 tools.command_allowlist，但 policy.allowed_medium_tools 未包含 "
+                "run_command：命令工具不会被注册"
+            )
+        return self
 
     # ---- 加载 -------------------------------------------------------------
 

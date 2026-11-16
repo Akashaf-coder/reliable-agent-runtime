@@ -21,7 +21,7 @@ from reliable_agent.domain.messages import Message
 from reliable_agent.domain.protocols import ConversationGuard, EventSink, ModelProvider
 from reliable_agent.domain.state import ConversationState, RunLimits, RunResult
 from reliable_agent.infrastructure.providers.openai_compat import OpenAICompatibleProvider
-from reliable_agent.infrastructure.tools import ReadFileTool, SearchTextTool
+from reliable_agent.infrastructure.tools import ReadFileTool, RunCommandTool, SearchTextTool
 
 
 class AgentService:
@@ -63,11 +63,16 @@ class AgentService:
             max_attempts=provider.max_attempts,
         )
 
-    @staticmethod
-    def _build_registry() -> InMemoryToolRegistry:
-        registry = InMemoryToolRegistry(StaticRiskPolicy())
+    def _build_registry(self) -> InMemoryToolRegistry:
+        policy = StaticRiskPolicy(allowed_medium_tools=self._settings.policy.allowed_medium_tools)
+        registry = InMemoryToolRegistry(policy)
         registry.register(ReadFileTool())
         registry.register(SearchTextTool())
+        # 只有操作者显式允许时才注册命令工具：不给模型暴露"调了也会被拒"的工具。
+        if "run_command" in self._settings.policy.allowed_medium_tools:
+            registry.register(
+                RunCommandTool(allowlist=self._settings.tools.command_allowlist or None)
+            )
         return registry
 
     def _resolve_roots(self, roots: Sequence[str]) -> tuple[Path, ...]:

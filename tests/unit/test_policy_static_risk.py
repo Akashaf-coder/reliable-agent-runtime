@@ -13,6 +13,7 @@ from reliable_agent.domain.risk import Risk, SideEffect
 from tests.factories import make_policy_context, make_tool_call
 
 POLICY = StaticRiskPolicy()
+CONFIGURED = StaticRiskPolicy(allowed_medium_tools=["run_command"])
 
 
 async def _decide(tmp_path: Path, risk: Risk, side_effect: SideEffect) -> PolicyResult:
@@ -77,3 +78,41 @@ async def test_allow_is_the_only_allowed_state(tmp_path: Path) -> None:
 
     assert allowed.allowed is True
     assert approval.allowed is False
+
+
+async def test_configured_medium_tool_is_allowed(tmp_path: Path) -> None:
+    """规范 §8.1：Medium 可以按项目配置允许；M1 用显式清单，M2 换成审批。"""
+    ctx = replace(
+        make_policy_context(tmp_path),
+        declared_risk=Risk.MEDIUM,
+        declared_side_effect=SideEffect.LOCAL_WRITE,
+    )
+
+    result = await CONFIGURED.evaluate(make_tool_call("run_command"), ctx)
+
+    assert result.decision is PolicyDecision.ALLOW
+    assert result.reason_code is PolicyReason.CONFIGURED_MEDIUM_ALLOWED
+
+
+async def test_configured_allowlist_does_not_apply_to_other_tools(tmp_path: Path) -> None:
+    ctx = replace(
+        make_policy_context(tmp_path),
+        declared_risk=Risk.MEDIUM,
+        declared_side_effect=SideEffect.LOCAL_WRITE,
+    )
+
+    result = await CONFIGURED.evaluate(make_tool_call("write_file"), ctx)
+
+    assert result.decision is PolicyDecision.REQUIRE_APPROVAL
+
+
+async def test_configured_allowlist_never_unlocks_high_risk(tmp_path: Path) -> None:
+    ctx = replace(
+        make_policy_context(tmp_path),
+        declared_risk=Risk.HIGH,
+        declared_side_effect=SideEffect.LOCAL_WRITE,
+    )
+
+    result = await CONFIGURED.evaluate(make_tool_call("run_command"), ctx)
+
+    assert result.decision is PolicyDecision.DENY

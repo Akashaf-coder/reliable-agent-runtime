@@ -3,9 +3,9 @@
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、
 上下文管理、状态恢复与可观测性。
 
-> **状态：M1 进行中（T1–T5、T7、T8 完成，2026-11-16）**
-> 模型—工具闭环、真实 Provider 适配器、CLI 与离线 benchmark 已就位，385 个测试。
-> 剩余：T6（受限命令工具）、T9（规范回写 v0.2）。
+> **状态：M1 功能面完成（T1–T8，2026-11-16）**
+> 模型—工具闭环、真实 Provider 适配器、CLI、离线 benchmark、受限命令工具已就位，416 个测试。
+> 剩余：T9（规范回写 v0.2）。
 > 里程碑与工单见 [docs/plan.md](docs/plan.md)。
 
 ## 文档
@@ -88,6 +88,20 @@ deadline_seconds = 300
 [tools]
 read_roots = ["."]
 max_output_bytes = 200000
+command_allowlist = []        # 空 = 用内置窄白名单（ls/cat/head/tail/wc）
+
+[policy]
+allowed_medium_tools = []     # 默认空集：中风险工具一律 fail-closed
+```
+
+要启用命令工具，必须**同时**配置这两处（否则加载时报错）：
+
+```toml
+[policy]
+allowed_medium_tools = ["run_command"]
+
+[tools]
+command_allowlist = ["ls", "cat", "wc"]
 ```
 
 | 环境变量 | 作用 |
@@ -104,7 +118,8 @@ max_output_bytes = 200000
 - 流式未实现：`ModelProvider.stream()` 显式抛 `NotImplementedError`（ADR-0003 §4）。
 - 无审批通道：中风险/带副作用的工具一律 fail-closed，M2 交付审批。
 - 无持久化：会话只在内存里，进程退出即丢失，M4 接入 SQLite。
-- 只读工具：`read_file` / `search_text`；写工具与 `run_command` 分别属于 M5 与 T6。
+- 工具：`read_file` / `search_text` 默认可用；`run_command` 需显式配置（白名单 + 中风险允许）。
+- 命令工具不是沙箱：参数守卫只能拒绝绝对路径与 `..`，工作区内指向外部的软链仍可能被读到（M2 引入容器）。
 - 上下文未做预算与压缩：超长会话会在 M3 处理。
 
 ## 目录

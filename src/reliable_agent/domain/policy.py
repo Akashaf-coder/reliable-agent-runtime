@@ -27,6 +27,7 @@ class PolicyReason(StrEnum):
     """M1 已定义的决策原因码；新增需同步审计事件与测试。"""
 
     LOW_RISK_AUTO_ALLOWED = "low_risk_auto_allowed"
+    CONFIGURED_MEDIUM_ALLOWED = "configured_medium_allowed"
     RISK_REQUIRES_APPROVAL = "risk_requires_approval"
     RISK_DENIED = "risk_denied"
     SIDE_EFFECT_DENIED = "side_effect_denied"

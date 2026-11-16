@@ -140,3 +140,35 @@ def test_limits_and_tool_config_mapping() -> None:
 
     assert limits.max_steps == 5
     assert runtime.max_output_bytes == settings.tools.max_output_bytes
+
+
+def test_policy_allowlist_is_loaded(tmp_path: Path) -> None:
+    config = tmp_path / "reliable-agent.toml"
+    config.write_text('[policy]\nallowed_medium_tools = ["run_command"]\n', encoding="utf-8")
+
+    settings = Settings.load(config, environ={})
+
+    assert settings.policy.allowed_medium_tools == ["run_command"]
+
+
+def test_command_allowlist_requires_policy_permission(tmp_path: Path) -> None:
+    config = tmp_path / "reliable-agent.toml"
+    config.write_text('[tools]\ncommand_allowlist = ["ls"]\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError) as excinfo:
+        Settings.load(config, environ={})
+
+    assert "run_command" in str(excinfo.value)
+
+
+def test_command_allowlist_is_accepted_with_policy_permission(tmp_path: Path) -> None:
+    config = tmp_path / "reliable-agent.toml"
+    config.write_text(
+        '[policy]\nallowed_medium_tools = ["run_command"]\n'
+        '[tools]\ncommand_allowlist = ["ls", "wc"]\n',
+        encoding="utf-8",
+    )
+
+    settings = Settings.load(config, environ={})
+
+    assert settings.tools.command_allowlist == ["ls", "wc"]

@@ -161,7 +161,7 @@ bands: list[Band] = [
                 446, 842, 222, 120, "OpenAI-compat  (T7)", "chat.completions\nhttpx，无 SDK", DONE
             ),
             make_box(692, 842, 222, 120, "只读工具  (T5)", "read_file\nsearch_text", DONE),
-            make_box(938, 842, 222, 120, "命令工具  (T6)", "run_command\n白名单 + 超时", NEXT),
+            make_box(938, 842, 222, 120, "命令工具  (T6)", "run_command\n白名单 + 超时", DONE),
             make_box(1184, 842, 236, 120, "持久化  (M4)", "内存 → SQLite\n租约 + fencing", PLAN),
         ),
     ),
@@ -234,7 +234,7 @@ for label, colors in items:
 
 draw.text(
     (80, legend_y + 44),
-    "当前 385 个测试通过；T1–T5、T7、T8 已完成。T6 受限命令工具为下一个，之后 T9 收尾 M1。",
+    "当前 416 个测试通过；T1–T8 已完成，M1 功能面齐备。剩余 T9（规范回写 v0.2）收尾。",
     fill=MUTED,
     font=box_sub_font,
 )

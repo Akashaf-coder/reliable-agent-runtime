@@ -10,11 +10,13 @@ from typer.testing import CliRunner
 from reliable_agent.application.event_sinks import InMemoryEventSink
 from reliable_agent.application.services import AgentService
 from reliable_agent.config import Settings
+from reliable_agent.domain.messages import ToolCall
 from reliable_agent.infrastructure.providers.fake import (
     FakeProvider,
     FaultKind,
     fault_step,
     text_step,
+    tool_step,
 )
 from reliable_agent.interfaces import cli
 
@@ -165,3 +167,42 @@ def test_workspace_must_exist(tmp_path: Path) -> None:
     _restore()
     assert result.exit_code == 2
     assert "工作区不存在" in (result.output + result.stderr)
+
+
+def test_command_tool_runs_only_when_config_allows(tmp_path: Path) -> None:
+    """配置 -> 装配 -> 策略 -> 工具 的完整链路：没有显式允许时工具根本不可见。"""
+    config = tmp_path / "reliable-agent.toml"
+    config.write_text(
+        '[policy]\nallowed_medium_tools = ["run_command"]\n[tools]\ncommand_allowlist = ["ls"]\n',
+        encoding="utf-8",
+    )
+    _inject(
+        FakeProvider(
+            [
+                tool_step(ToolCall(id="call_ls", name="run_command", arguments={"argv": ["ls"]})),
+                text_step("目录里有 app 和 config.toml"),
+            ]
+        )
+    )
+
+    result = runner.invoke(
+        cli.app, ["ask", "列一下目录", "-w", str(FIXTURE), "--config", str(config)]
+    )
+
+    _restore()
+    assert result.exit_code == 0, result.output
+    assert "目录里有 app" in result.output
+
+
+def test_command_tool_is_not_offered_without_permission() -> None:
+    """未允许时不注册命令工具，模型只能看到两个只读工具。"""
+    from reliable_agent.application.services import AgentService
+    from reliable_agent.config import Settings
+
+    service = AgentService(
+        settings=Settings.from_env(environ={}),
+        workspace=FIXTURE,
+        provider=FakeProvider([]),
+    )
+
+    assert "run_command" not in service.tools.names()
