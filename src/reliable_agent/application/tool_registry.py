@@ -129,8 +129,8 @@ class InMemoryToolRegistry:
             declared_side_effect=tool.side_effect,
             normalized_args=call.arguments,
             args_digest=stable_digest(dict(call.arguments)),
-            sandbox_available=False,  # M1 无沙箱；M2 由真实探测结果填入
-            grants=(),
+            sandbox_available=False,  # T6 接入真实探测；在此之前一律视为不可用
+            grants=tuple(ctx.approvals),
             prior_calls=(),
         )
 

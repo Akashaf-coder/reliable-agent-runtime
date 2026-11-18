@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from reliable_agent.domain.messages import ToolCall
 from reliable_agent.domain.policy import PolicyDecision, PolicyReason, PolicyResult
 from reliable_agent.domain.risk import Risk, SideEffect
 from reliable_agent.domain.tools import Tool, ToolResult, ToolResultStatus
-from tests.factories import make_tool_context
+from tests.factories import make_approval, make_tool_context
 
 # 与 factories.make_tool_context 的 tool_call_id 保持一致。
 CALL_ID = "call_test"
@@ -212,3 +213,39 @@ def test_real_read_only_tools_are_low_risk() -> None:
 
     assert all(schema["risk"] == "low" for schema in registry.schemas())
     assert isinstance(registry.get("read_file"), Tool)
+
+
+class _SpyPolicy:
+    def __init__(self) -> None:
+        self.contexts: list[PolicyContext] = []
+
+    async def evaluate(self, call: ToolCall, ctx: PolicyContext) -> PolicyResult:
+        self.contexts.append(ctx)
+        return PolicyResult(PolicyDecision.ALLOW, PolicyReason.LOW_RISK_AUTO_ALLOWED, "spy")
+
+
+async def test_approvals_are_forwarded_to_policy(tmp_path: Path) -> None:
+    """循环把授权放进 ToolContext，注册表必须原样透传给 PolicyContext（ADR-0006 §3）。"""
+    policy = _SpyPolicy()
+    registry = InMemoryToolRegistry(policy)
+    registry.register(_StubTool())
+    approval = make_approval(tool_call_id=CALL_ID, args={"text": "hi"})
+    ctx = replace(make_tool_context(tmp_path), approvals=(approval,))
+
+    await registry.invoke(_call({"text": "hi"}), ctx)
+
+    forwarded = policy.contexts[0]
+    assert forwarded.grants == (approval,)
+    assert forwarded.has_grant_for(CALL_ID) is True
+
+
+async def test_grant_for_different_arguments_is_not_matched(tmp_path: Path) -> None:
+    policy = _SpyPolicy()
+    registry = InMemoryToolRegistry(policy)
+    registry.register(_StubTool())
+    approval = make_approval(tool_call_id=CALL_ID, args={"text": "other"})
+    ctx = replace(make_tool_context(tmp_path), approvals=(approval,))
+
+    await registry.invoke(_call({"text": "hi"}), ctx)
+
+    assert policy.contexts[0].has_grant_for(CALL_ID) is False

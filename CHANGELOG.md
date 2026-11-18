@@ -9,6 +9,8 @@
 
 - 审批领域类型：`ApprovalRequest` / `ApprovalDecision` / `ApprovalProvider`，
   `ToolContext` 新增 `approvals` 字段（ADR-0006）。
+- 策略升级：固定判定顺序，授权按 `run_id + call_id + args_digest` 绑定；
+  硬拒绝（HIGH/CRITICAL/external_write）不可被授权或预批准覆盖。
 
 ### 计划中
 

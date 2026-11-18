@@ -46,8 +46,14 @@ def make_message(
 def make_tool_call(
     name: str = "read_file",
     arguments: Mapping[str, Any] | None = None,
+    *,
+    call_id: str | None = None,
 ) -> ToolCall:
-    return ToolCall(id=new_id("call"), name=name, arguments=dict(arguments or {"path": "a.py"}))
+    return ToolCall(
+        id=call_id or new_id("call"),
+        name=name,
+        arguments=dict(arguments or {"path": "a.py"}),
+    )
 
 
 def make_tool_error(

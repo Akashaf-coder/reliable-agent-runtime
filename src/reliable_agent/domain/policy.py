@@ -28,6 +28,7 @@ class PolicyReason(StrEnum):
 
     LOW_RISK_AUTO_ALLOWED = "low_risk_auto_allowed"
     CONFIGURED_MEDIUM_ALLOWED = "configured_medium_allowed"
+    APPROVAL_GRANTED = "approval_granted"
     RISK_REQUIRES_APPROVAL = "risk_requires_approval"
     RISK_DENIED = "risk_denied"
     SIDE_EFFECT_DENIED = "side_effect_denied"

@@ -158,8 +158,14 @@ class PolicyContext:
         object.__setattr__(self, "prior_calls", tuple(self.prior_calls))
 
     def has_grant_for(self, tool_call_id: str) -> bool:
-        """是否已有绑定到"同一调用 + 同一参数摘要"的批准。"""
+        """是否已有绑定到"同一 run + 同一调用 + 同一参数摘要"的批准。
+
+        三个条件缺一不可（ADR-0006 §3）：跨 run 的授权、改了参数的调用、
+        或者只是同名工具，都不能复用旧批准。
+        """
         return any(
-            grant.tool_call_id == tool_call_id and grant.args_digest == self.args_digest
+            grant.run_id == self.run_id
+            and grant.tool_call_id == tool_call_id
+            and grant.args_digest == self.args_digest
             for grant in self.grants
         )
