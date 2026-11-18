@@ -3,9 +3,9 @@
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、
 上下文管理、状态恢复与可观测性。
 
-> **状态：M1 完成，M2 已定稿（2026-11-16）**
+> **状态：M1 完成，M2 进行中（T1 完成，2026-11-19）**
 > M1 九个工单全部关闭：模型—工具闭环、真实 Provider 适配器、CLI、离线 benchmark、受限命令工具，416 个测试；规范 v0.2。
-> M2 的审批协议见 ADR-0006，七个工单见 [docs/plan.md](docs/plan.md) §4.1。
+> M2 审批协议见 ADR-0006，七个工单见 [docs/plan.md](docs/plan.md) §4.1；当前已完成 T1（领域类型与协议）。
 > 里程碑与工单见 [docs/plan.md](docs/plan.md)。
 
 ## 文档

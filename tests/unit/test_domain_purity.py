@@ -54,6 +54,7 @@ def test_domain_module_count_is_intentional() -> None:
     """守护文件清单：新增模块需同时更新本测试，迫使评审注意分层变化。"""
     expected = {
         "__init__.py",
+        "approval.py",
         "context.py",
         "digest.py",
         "errors.py",

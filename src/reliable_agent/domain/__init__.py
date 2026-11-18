@@ -4,8 +4,12 @@
 `interfaces`；违反由 `tests/unit/test_domain_purity.py` 拦截。
 """
 
-from reliable_agent.domain.context import (
+from reliable_agent.domain.approval import (
     Approval,
+    ApprovalDecision,
+    ApprovalRequest,
+)
+from reliable_agent.domain.context import (
     CancelToken,
     PolicyContext,
     ToolCallRecord,
@@ -52,6 +56,8 @@ __all__ = [
     "TERMINAL_STATUSES",
     "TERMINATION_TO_STATUS",
     "Approval",
+    "ApprovalDecision",
+    "ApprovalRequest",
     "CancelToken",
     "ConversationBusyError",
     "ConversationState",

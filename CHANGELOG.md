@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### 进行中（M2）
+
+- 审批领域类型：`ApprovalRequest` / `ApprovalDecision` / `ApprovalProvider`，
+  `ToolContext` 新增 `approvals` 字段（ADR-0006）。
+
 ### 计划中
 
 - M2：Policy 动态判定、审批通道、超时/取消/重试统一、故障注入测试。

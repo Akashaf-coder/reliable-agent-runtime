@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from reliable_agent.domain.approval import ApprovalDecision, ApprovalRequest
 from reliable_agent.domain.events import RuntimeEvent
 from reliable_agent.domain.messages import ModelEvent, ModelRequest, ModelResponse, ToolCall
 from reliable_agent.domain.policy import PolicyResult
@@ -66,6 +67,17 @@ class Policy(Protocol):
     """
 
     async def evaluate(self, call: ToolCall, ctx: PolicyContext) -> PolicyResult: ...
+
+
+@runtime_checkable
+class ApprovalProvider(Protocol):
+    """向人请示一次工具调用（ADR-0006 §2）。
+
+    实现不得修改会话、不得自行执行工具；它只回答"批准还是拒绝"。
+    等待超时与取消由循环负责，实现不必自己计时。
+    """
+
+    async def request(self, request: ApprovalRequest) -> ApprovalDecision: ...
 
 
 @runtime_checkable

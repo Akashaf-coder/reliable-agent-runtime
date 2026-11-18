@@ -14,6 +14,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+# 显式重导出：Approval 的定义在 approval.py，但上下文模块一直是它的公开入口。
+from reliable_agent.domain.approval import Approval as Approval
 from reliable_agent.domain.digest import is_sha256_hex
 from reliable_agent.domain.errors import DomainValidationError
 from reliable_agent.domain.protocols import ArtifactStore, EventSink
@@ -58,25 +60,6 @@ class ToolRuntimeConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class Approval:
-    """一次人工批准。绑定 run + call + 参数摘要 + 作用域（规范 §6.6）。"""
-
-    approval_id: str
-    run_id: str
-    tool_call_id: str
-    args_digest: str
-    scope: str
-    granted_at: str
-
-    def __post_init__(self) -> None:
-        for name in ("approval_id", "run_id", "tool_call_id", "scope", "granted_at"):
-            if not getattr(self, name):
-                raise DomainValidationError(f"{name} 不能为空")
-        if not is_sha256_hex(self.args_digest):
-            raise DomainValidationError("args_digest 必须是 sha256 十六进制摘要")
-
-
-@dataclass(frozen=True, slots=True)
 class ToolCallRecord:
     """工具调用的持久化记录（M4 落库；M1–M2 仅存在于内存）。"""
 
@@ -117,6 +100,8 @@ class ToolContext:
     deadline_at: datetime | None = None
     event_sink: EventSink | None = None
     artifact_store: ArtifactStore | None = None
+    # 本次运行已获得的授权；注册表把它透传进 PolicyContext（ADR-0006 §3）。
+    approvals: tuple[Approval, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("run_id", "conversation_id", "tool_call_id"):
@@ -131,6 +116,9 @@ class ToolContext:
                 raise DomainValidationError("读写根必须是绝对路径")
         if self.deadline_at is not None and self.deadline_at.tzinfo is None:
             raise DomainValidationError("deadline_at 必须带时区")
+        for approval in self.approvals:
+            if not isinstance(approval, Approval):
+                raise DomainValidationError("approvals 只能包含 Approval")
 
     def remaining_seconds(self, now: datetime) -> float | None:
         """返回剩余预算秒数；未设 deadline 时返回 None。"""
