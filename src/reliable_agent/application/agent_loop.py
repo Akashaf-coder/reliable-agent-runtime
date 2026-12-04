@@ -31,12 +31,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from reliable_agent.domain.approval import (
+    MAX_PREVIEW_CHARS,
+    Approval,
+    ApprovalDecision,
+    ApprovalRequest,
+)
 from reliable_agent.domain.context import CancelToken, ToolContext, ToolRuntimeConfig
+from reliable_agent.domain.digest import stable_digest
 from reliable_agent.domain.errors import ErrorCode, ProviderError, ToolError
 from reliable_agent.domain.events import EventType, RuntimeEvent
 from reliable_agent.domain.ids import new_id, to_iso
 from reliable_agent.domain.messages import Message, ModelRequest, ModelResponse, ToolCall
 from reliable_agent.domain.protocols import (
+    ApprovalProvider,
     ConversationGuard,
     EventSink,
     ModelProvider,
@@ -82,6 +90,8 @@ class DefaultAgentLoop:
         temperature: float | None = None,
         max_output_tokens: int | None = None,
         tool_config: ToolRuntimeConfig | None = None,
+        approver: ApprovalProvider | None = None,
+        approval_timeout_seconds: float = 300.0,
         now: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
     ) -> None:
@@ -101,6 +111,9 @@ class DefaultAgentLoop:
         self._temperature = temperature
         self._max_output_tokens = max_output_tokens
         self._tool_config = tool_config or ToolRuntimeConfig()
+        # 没有审批人时一律拒绝：宁可不执行，也不静默放行（ADR-0006 §2）。
+        self._approver = approver
+        self._approval_timeout_seconds = approval_timeout_seconds
         self._now = now or (lambda: datetime.now(UTC))
         self._monotonic = monotonic or time.monotonic
 
@@ -114,6 +127,7 @@ class DefaultAgentLoop:
 
         start_step = state.step
         tool_calls_made = 0
+        approvals: list[Approval] = []
         deadline_at = (
             self._now() + timedelta(seconds=limits.deadline_seconds)
             if limits.deadline_seconds is not None
@@ -181,7 +195,7 @@ class DefaultAgentLoop:
                         self._append_tool_message(state, call, self._skipped_result(call.id, stop))
                         continue
 
-                    result = await self._invoke_tool(state, call, step, deadline_at)
+                    result = await self._invoke_tool(state, call, step, deadline_at, approvals)
                     executed_here += 1
                     self._append_tool_message(state, call, result)
 
@@ -276,7 +290,13 @@ class DefaultAgentLoop:
         call: ToolCall,
         step: int,
         deadline_at: datetime | None,
+        approvals: list[Approval],
     ) -> ToolResult:
+        """三段式：先尝试执行；被策略挡下且原因是「需要审批」才进入审批环节。
+
+        第一次 `invoke` 不会执行工具（注册表在拒绝路径上直接返回），因此即便走审批，
+        工具也只会在批准后执行一次。
+        """
         self._emit(
             EventType.TOOL_PROPOSED,
             state,
@@ -285,33 +305,11 @@ class DefaultAgentLoop:
             attributes={"tool": call.name},
         )
 
-        ctx = ToolContext(
-            run_id=state.run_id,
-            conversation_id=state.conversation_id,
-            step=step,
-            tool_call_id=call.id,
-            workspace_root=self._workspace_root,
-            read_roots=self._read_roots,
-            write_roots=(self._workspace_root,),
-            cancel_token=self._cancel_token,
-            config=self._tool_config,
-            deadline_at=deadline_at,
-            event_sink=self._events,
-        )
-
         started = self._monotonic()
-        try:
-            result = await self._tools.invoke(call, ctx)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # 单条工具失败不中断循环
-            result = ToolResult.failure(
-                call.id,
-                ToolError.of(
-                    ErrorCode.INTERNAL_ERROR,
-                    f"工具调用失败: {type(exc).__name__}: {exc}",
-                ),
-            )
+        result = await self._safe_invoke(state, call, step, deadline_at, approvals)
+
+        if _needs_approval(result):
+            result = await self._approval_round(state, call, step, deadline_at, approvals)
 
         self._emit(
             EventType.TOOL_COMPLETED,
@@ -324,6 +322,156 @@ class DefaultAgentLoop:
             attributes={"tool": call.name, "truncated": result.truncated},
         )
         return result
+
+    async def _safe_invoke(
+        self,
+        state: ConversationState,
+        call: ToolCall,
+        step: int,
+        deadline_at: datetime | None,
+        approvals: Sequence[Approval],
+    ) -> ToolResult:
+        ctx = ToolContext(
+            run_id=state.run_id,
+            conversation_id=state.conversation_id,
+            step=step,
+            tool_call_id=call.id,
+            workspace_root=self._workspace_root,
+            read_roots=self._read_roots,
+            write_roots=(self._workspace_root,),
+            cancel_token=self._cancel_token,
+            config=self._tool_config,
+            deadline_at=deadline_at,
+            event_sink=self._events,
+            approvals=tuple(approvals),
+        )
+        try:
+            return await self._tools.invoke(call, ctx)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # 单条工具失败不中断循环
+            return ToolResult.failure(
+                call.id,
+                ToolError.of(
+                    ErrorCode.INTERNAL_ERROR,
+                    f"工具调用失败: {type(exc).__name__}: {exc}",
+                ),
+            )
+
+    async def _approval_round(
+        self,
+        state: ConversationState,
+        call: ToolCall,
+        step: int,
+        deadline_at: datetime | None,
+        approvals: list[Approval],
+    ) -> ToolResult:
+        tool = self._tools.get(call.name)
+        if tool is None:  # 策略刚确认过工具存在，这里只做防御
+            return ToolResult.failure(
+                call.id, ToolError.of(ErrorCode.TOOL_NOT_FOUND, f"未注册的工具：{call.name}")
+            )
+
+        request = ApprovalRequest(
+            approval_id=new_id("appr"),
+            conversation_id=state.conversation_id,
+            run_id=state.run_id,
+            tool_call_id=call.id,
+            tool_name=call.name,
+            args_digest=stable_digest(dict(call.arguments)),
+            risk=tool.risk,
+            side_effect=tool.side_effect,
+            preview=_preview(call.arguments),
+            scope="once",
+            timeout_seconds=self._approval_timeout_seconds,
+        )
+
+        state.wait_for_approval(request.approval_id)
+        self._emit(
+            EventType.TOOL_APPROVAL_REQUESTED,
+            state,
+            step=step,
+            tool_call_id=call.id,
+            attributes={
+                "tool": call.name,
+                "approval_id": request.approval_id,
+                "risk": tool.risk.value,
+                # 只留摘要前缀：事件里不出现参数原文（ADR-0006 §4）。
+                "digest_prefix": request.digest_prefix,
+            },
+        )
+
+        decision, reason = await self._ask(request)
+        state.resolve_approval()
+
+        if decision is ApprovalDecision.APPROVED:
+            approvals.append(
+                Approval(
+                    approval_id=request.approval_id,
+                    run_id=state.run_id,
+                    tool_call_id=call.id,
+                    args_digest=request.args_digest,
+                    scope=request.scope,
+                    granted_at=to_iso(self._now()),
+                )
+            )
+            self._emit(
+                EventType.TOOL_APPROVED,
+                state,
+                step=step,
+                tool_call_id=call.id,
+                attributes={
+                    "tool": call.name,
+                    "approval_id": request.approval_id,
+                    "digest_prefix": request.digest_prefix,
+                },
+            )
+            return await self._safe_invoke(state, call, step, deadline_at, approvals)
+
+        self._emit(
+            EventType.TOOL_DENIED,
+            state,
+            step=step,
+            tool_call_id=call.id,
+            status="denied",
+            attributes={
+                "tool": call.name,
+                "approval_id": request.approval_id,
+                "reason": reason or "approval_denied",
+                "digest_prefix": request.digest_prefix,
+            },
+        )
+        return ToolResult(
+            call_id=call.id,
+            status=ToolResultStatus.DENIED,
+            error=ToolError.of(
+                ErrorCode.PERMISSION_DENIED,
+                _denial_message(reason),
+                details={
+                    "reason": reason or "approval_denied",
+                    "approval_id": request.approval_id,
+                },
+            ),
+            metadata={"approval": reason or "approval_denied"},
+        )
+
+    async def _ask(self, request: ApprovalRequest) -> tuple[ApprovalDecision, str | None]:
+        """等待人工决定。超时、无审批人、审批人异常一律按拒绝处理（fail-closed）。"""
+        if self._approver is None:
+            return ApprovalDecision.DENIED, "no_approver"
+        try:
+            async with asyncio.timeout(self._approval_timeout_seconds):
+                decision = await self._approver.request(request)
+        except TimeoutError:
+            return ApprovalDecision.DENIED, "approval_timeout"
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # 审批人自身的 bug 不应升级成 run 失败
+            logger.warning("审批人异常，按拒绝处理", exc_info=True)
+            return ApprovalDecision.DENIED, "approver_error"
+        if decision is ApprovalDecision.APPROVED:
+            return ApprovalDecision.APPROVED, None
+        return ApprovalDecision.DENIED, None
 
     # ---- 状态与消息 -------------------------------------------------------
 
@@ -495,3 +643,34 @@ class DefaultAgentLoop:
             self._events.emit(event)
         except Exception:  # 追踪后端失败不得改变业务结果（规范 §6.8）
             logger.warning("事件写入失败，已忽略", exc_info=True)
+
+
+# ---- 模块级工具函数 -------------------------------------------------------
+
+
+def _needs_approval(result: ToolResult) -> bool:
+    """注册表把「需要审批」表达成 denied + approval_required，这里据此识别。"""
+    return (
+        result.status is ToolResultStatus.DENIED
+        and result.error is not None
+        and result.error.code is ErrorCode.APPROVAL_REQUIRED
+    )
+
+
+def _preview(arguments: Mapping[str, Any]) -> str:
+    """有界、脱敏的人类可读参数预览：只给人看，不进审计事件。"""
+    try:
+        rendered = json.dumps(dict(arguments), ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        rendered = str(dict(arguments))
+    return rendered[:MAX_PREVIEW_CHARS] or "{}"
+
+
+def _denial_message(reason: str | None) -> str:
+    if reason == "approval_timeout":
+        return "审批等待超时，已按拒绝处理"
+    if reason == "no_approver":
+        return "当前环境没有审批人，按拒绝处理"
+    if reason == "approver_error":
+        return "审批环节出错，按拒绝处理"
+    return "人工拒绝了该工具调用"

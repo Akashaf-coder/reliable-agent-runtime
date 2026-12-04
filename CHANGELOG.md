@@ -11,6 +11,8 @@
   `ToolContext` 新增 `approvals` 字段（ADR-0006）。
 - 策略升级：固定判定顺序，授权按 `run_id + call_id + args_digest` 绑定；
   硬拒绝（HIGH/CRITICAL/external_write）不可被授权或预批准覆盖。
+- 循环审批流程：`WAITING_APPROVAL` 进出、`tool.approval_requested/approved/denied` 事件、
+  等待超时与取消、多调用串行；无审批人/超时/审批人异常一律按拒绝处理。
 
 ### 计划中
 
