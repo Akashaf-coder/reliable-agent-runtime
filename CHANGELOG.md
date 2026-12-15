@@ -24,6 +24,7 @@
 - M3-T1：`ContextBudget` / `PreparedContext` / `TokenEstimator` 类型，`heuristic-v1` 估算器，`[context]` 配置。
 - M3-T2：内容寻址 artifact 存储（`FileArtifactStore` / `InMemoryArtifactStore`）。
 - M3-T3：项目指令加载（workspace 根 `AGENTS.md`、来源/sha256/大小上限、越界符号链接拒绝）。
+- M3-T4：`DefaultContextEngine` 接入循环：分层组装、预算估算含工具 schema、工具输出裁剪到 artifact、`context.compacted` 事件。
 
 ### 计划中
 

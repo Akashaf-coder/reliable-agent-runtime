@@ -38,6 +38,7 @@ from reliable_agent.domain.approval import (
     ApprovalRequest,
 )
 from reliable_agent.domain.context import CancelToken, ToolContext, ToolRuntimeConfig
+from reliable_agent.domain.context_engine import ContextBudget, ContextEngine
 from reliable_agent.domain.digest import stable_digest
 from reliable_agent.domain.errors import ErrorCode, ProviderError, ToolError
 from reliable_agent.domain.events import EventType, RuntimeEvent
@@ -92,6 +93,8 @@ class DefaultAgentLoop:
         tool_config: ToolRuntimeConfig | None = None,
         approver: ApprovalProvider | None = None,
         approval_timeout_seconds: float = 300.0,
+        context_engine: ContextEngine | None = None,
+        context_budget: ContextBudget | None = None,
         now: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
     ) -> None:
@@ -114,6 +117,10 @@ class DefaultAgentLoop:
         # 没有审批人时一律拒绝：宁可不执行，也不静默放行（ADR-0006 §2）。
         self._approver = approver
         self._approval_timeout_seconds = approval_timeout_seconds
+        if context_engine is not None and context_budget is None:
+            raise ValueError("context_engine 需要 context_budget")
+        self._context_engine = context_engine
+        self._context_budget = context_budget
         self._now = now or (lambda: datetime.now(UTC))
         self._monotonic = monotonic or time.monotonic
 
@@ -245,8 +252,23 @@ class DefaultAgentLoop:
     # ---- 外部调用 ---------------------------------------------------------
 
     async def _call_model(self, state: ConversationState, step: int) -> ModelResponse:
+        messages: tuple[Message, ...]
+        if self._context_engine is not None:
+            assert self._context_budget is not None
+            prepared = await self._context_engine.prepare(state, self._context_budget)
+            if prepared.compaction_applied:
+                self._emit(
+                    EventType.CONTEXT_COMPACTED,
+                    state,
+                    step=step,
+                    attributes=dict(prepared.manifest),
+                )
+            messages = tuple(prepared.messages)
+        else:
+            messages = tuple(state.messages)
+
         request = ModelRequest(
-            messages=tuple(state.messages),
+            messages=messages,
             tools=self._tools.schemas(),
             model=self._model,
             temperature=self._temperature,

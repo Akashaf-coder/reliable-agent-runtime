@@ -10,9 +10,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from reliable_agent.application.agent_loop import DefaultAgentLoop
+from reliable_agent.application.context_engine import DefaultContextEngine
 from reliable_agent.application.conversation_guard import InMemoryConversationGuard
 from reliable_agent.application.event_sinks import NullEventSink
 from reliable_agent.application.policy import StaticRiskPolicy
+from reliable_agent.application.token_estimator import HeuristicTokenEstimator
 from reliable_agent.application.tool_registry import InMemoryToolRegistry
 from reliable_agent.config import ConfigError, Settings
 from reliable_agent.domain.events import RuntimeEvent
@@ -26,6 +28,8 @@ from reliable_agent.domain.protocols import (
     Sandbox,
 )
 from reliable_agent.domain.state import ConversationState, RunLimits, RunResult
+from reliable_agent.infrastructure.artifacts import FileArtifactStore
+from reliable_agent.infrastructure.instructions import FileInstructionsLoader
 from reliable_agent.infrastructure.providers.openai_compat import OpenAICompatibleProvider
 from reliable_agent.infrastructure.sandbox import UnavailableSandbox
 from reliable_agent.infrastructure.tools import ReadFileTool, RunCommandTool, SearchTextTool
@@ -63,6 +67,16 @@ class AgentService:
         self._provider = provider or self._build_provider()
         self._tools = self._build_registry()
         self._read_roots = self._resolve_roots(settings.tools.read_roots)
+        self._context_engine = DefaultContextEngine(
+            estimator=HeuristicTokenEstimator(),
+            instructions_loader=FileInstructionsLoader(
+                self._workspace,
+                max_bytes=settings.context.project_instructions_max_bytes,
+            ),
+            artifact_store=FileArtifactStore(self._workspace / ".runtime" / "artifacts"),
+            tool_schemas=self._tools.schemas,
+            max_tool_output_tokens=settings.context.max_tool_output_tokens,
+        )
 
     # ---- 装配 -------------------------------------------------------------
 
@@ -119,6 +133,8 @@ class AgentService:
             tool_config=self._settings.tools.to_runtime_config(),
             approver=self._approver,
             approval_timeout_seconds=self._settings.policy.approval_timeout_seconds,
+            context_engine=self._context_engine,
+            context_budget=self._settings.context.to_budget(),
         )
 
     # ---- 执行 -------------------------------------------------------------

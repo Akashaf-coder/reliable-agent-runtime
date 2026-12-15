@@ -64,6 +64,17 @@ class DomainValidationError(DomainError, ValueError):
     """构造期校验失败。同时继承 ValueError，调用方可按惯例捕获。"""
 
 
+class ContextBudgetExceeded(DomainError):
+    """上下文压缩后仍超出可用输入预算（ADR-0007 §3 的显式失败路径）。"""
+
+    def __init__(self, estimated_tokens: int, available_tokens: int) -> None:
+        self.estimated_tokens = estimated_tokens
+        self.available_tokens = available_tokens
+        super().__init__(
+            f"上下文超出预算：估算 {estimated_tokens} tokens > 可用 {available_tokens} tokens"
+        )
+
+
 class ProjectInstructionsError(DomainError):
     """项目指令（AGENTS.md）无法安全加载：不是普通文件、越界、过大或非 UTF-8。"""
 

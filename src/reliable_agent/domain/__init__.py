@@ -27,6 +27,7 @@ from reliable_agent.domain.context_engine import (
 )
 from reliable_agent.domain.errors import (
     ArtifactNotFoundError,
+    ContextBudgetExceeded,
     DomainError,
     DomainValidationError,
     ErrorCode,
@@ -73,6 +74,7 @@ __all__ = [
     "ArtifactNotFoundError",
     "CancelToken",
     "ContextBudget",
+    "ContextBudgetExceeded",
     "ContextEngine",
     "ConversationBusyError",
     "ConversationState",
