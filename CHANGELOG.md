@@ -23,6 +23,7 @@
 - M3 设计定稿：ADR-0007（预算、artifact、结构化摘要、保守降级、上下文分层）。
 - M3-T1：`ContextBudget` / `PreparedContext` / `TokenEstimator` 类型，`heuristic-v1` 估算器，`[context]` 配置。
 - M3-T2：内容寻址 artifact 存储（`FileArtifactStore` / `InMemoryArtifactStore`）。
+- M3-T3：项目指令加载（workspace 根 `AGENTS.md`、来源/sha256/大小上限、越界符号链接拒绝）。
 
 ### 计划中
 

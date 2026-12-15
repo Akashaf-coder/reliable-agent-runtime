@@ -40,6 +40,7 @@ _ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     "RAR_CONTEXT_SAFETY_MARGIN_TOKENS": ("context", "safety_margin_tokens"),
     "RAR_CONTEXT_MAX_TOOL_OUTPUT_TOKENS": ("context", "max_tool_output_tokens"),
     "RAR_CONTEXT_KEEP_RECENT_MESSAGES": ("context", "keep_recent_messages"),
+    "RAR_CONTEXT_PROJECT_INSTRUCTIONS_MAX_BYTES": ("context", "project_instructions_max_bytes"),
 }
 _API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
 
@@ -99,6 +100,7 @@ class ContextSettings(BaseModel):
     safety_margin_tokens: int = Field(default=512, ge=0)
     max_tool_output_tokens: int = Field(default=2000, ge=1)
     keep_recent_messages: int = Field(default=6, ge=1)
+    project_instructions_max_bytes: int = Field(default=64_000, ge=1)
 
     @model_validator(mode="after")
     def _budget_is_positive(self) -> Self:
@@ -243,6 +245,7 @@ def _coerce(raw: str, field: str) -> Any:
         "safety_margin_tokens",
         "max_tool_output_tokens",
         "keep_recent_messages",
+        "project_instructions_max_bytes",
     }:
         try:
             return int(raw)

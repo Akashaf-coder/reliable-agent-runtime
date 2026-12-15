@@ -762,6 +762,28 @@ $ uv run pytest -q               559 passed
 - **两个实现同一协议**：`FileArtifactStore` 与 `InMemoryArtifactStore` 都通过 `ArtifactStore`
   结构检查；`get` 在内容缺失时抛 `ArtifactNotFoundError`（可诊断，不是 KeyError/FileNotFound）。
 
+**M3-T3 已交付（2026-12-15）**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/context_engine.py` | `ProjectInstructions`（`source` / `content` / `sha256` / `size_bytes` + `to_manifest()`）、`ProjectInstructionsLoader` 协议 |
+| `domain/errors.py` | `ProjectInstructionsError` |
+| `infrastructure/instructions.py` | `FileInstructionsLoader`：只读 workspace 根 `AGENTS.md`；缺失返回 None；拒绝越界符号链接、目录、过大、非 UTF-8 |
+| `config.py` | `[context] project_instructions_max_bytes`（默认 64000）+ `RAR_CONTEXT_PROJECT_INSTRUCTIONS_MAX_BYTES` |
+| 测试 | `tests/unit/test_project_instructions.py` 12 条 + 配置 1 条 |
+
+```text
+$ uv run pytest -q               572 passed
+```
+
+关键点：
+
+- **只读 workspace 根的受信路径**：路径 `resolve()` 后校验仍在 workspace 内，指向外部的符号链接被拒；
+  嵌套 `AGENTS.md` 不加载（有测试断言子目录里的文件被忽略）。
+- **缺失是正常情况**：没有 `AGENTS.md` 返回 `None`，不报错。
+- **过大/非 UTF-8 显式报错**：不做静默截断（截断会悄悄改变指令语义）；上限可配置。
+- **可追溯**：`to_manifest()` 输出 `source`、`sha256`、`size_bytes`，后续压缩 manifest 直接引用。
+
 **各工单的验收要点**
 
 - **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
@@ -787,7 +809,7 @@ $ uv run pytest -q               559 passed
 
 ### 4.2 M3 Context Engineering
 
-**状态：进行中（T1–T2 完成，2026-12-15）**
+**状态：进行中（T1–T3 完成，2026-12-15）**
 
 按 [ADR-0007](./adr/0007-context-compaction.md)：M3 做预算抽象、工具输出裁剪/artifact 化、
 `AGENTS.md` 根目录加载、确定性结构化摘要、保守降级与 manifest。
@@ -797,8 +819,8 @@ $ uv run pytest -q               559 passed
 |---|---|---|---|
 | M3-T1 | Token 估算器与预算配置 | `TokenEstimator` 协议、`heuristic-v1`、`ContextBudget`/`PreparedContext` 类型、`[context]` 配置 | ✅ 2026-12-15 |
 | M3-T2 | Artifact 存储 | `FileArtifactStore`（内容寻址，`<workspace>/.runtime/artifacts/`）、`InMemoryArtifactStore`、`artifact:<sha256>` 引用校验 | ✅ 2026-12-15 |
-| M3-T3 | 项目指令加载 | `ProjectInstructionsLoader`：只读 workspace 根 `AGENTS.md`，记录来源、sha256 与大小上限 | ⬜ 下一个 |
-| M3-T4 | ContextEngine 与循环接入 | `DefaultContextEngine.prepare`、工具输出裁剪到 artifact、预算估算含 schema/system、循环每步调用并写 `context.compacted` | T1、T2、T3 |
+| M3-T3 | 项目指令加载 | `ProjectInstructionsLoader`：只读 workspace 根 `AGENTS.md`，记录来源、sha256 与大小上限 | ✅ 2026-12-15 |
+| M3-T4 | ContextEngine 与循环接入 | `DefaultContextEngine.prepare`、工具输出裁剪到 artifact、预算估算含 schema/system、循环每步调用并写 `context.compacted` | ⬜ 下一个 |
 | M3-T5 | 结构化摘要与保守降级 | `Summarizer` 协议、`DeterministicSummarizer`、锚点保留、degraded fallback、`ContextBudgetExceeded` | T4 |
 | M3-T6 | 长上下文 benchmark、规范 v0.4、关闭 M3 | 超长会话 case、信息保留断言、规范回写与退出条件对照 | 全部 |
 
@@ -850,8 +872,8 @@ $ uv run pytest -q               559 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1、M2 完成，M3-T1/T2 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-559 个测试。下一步是 M3-T3（项目指令加载）。
+当前进度：**M1、M2 完成，M3-T1–T3 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+572 个测试。下一步是 M3-T4（ContextEngine 与循环接入）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -875,7 +897,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 19. ~~M3 规划~~ → ADR-0007 已定稿，工单见 §4.2。
 20. ~~M3-T1（Token 估算器与预算配置）~~ → 已完成，证据见 §4.2。
 21. ~~M3-T2（Artifact 存储）~~ → 已完成，证据见 §4.2。
-22. **下一步：M3-T3（项目指令加载）**。
+22. ~~M3-T3（项目指令加载）~~ → 已完成，证据见 §4.2。
+23. **下一步：M3-T4（ContextEngine 与循环接入）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

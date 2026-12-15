@@ -21,6 +21,8 @@ from reliable_agent.domain.context_engine import (
     ContextBudget,
     ContextEngine,
     PreparedContext,
+    ProjectInstructions,
+    ProjectInstructionsLoader,
     TokenEstimator,
 )
 from reliable_agent.domain.errors import (
@@ -28,6 +30,7 @@ from reliable_agent.domain.errors import (
     DomainError,
     DomainValidationError,
     ErrorCode,
+    ProjectInstructionsError,
     ProviderError,
     ToolError,
 )
@@ -89,6 +92,9 @@ __all__ = [
     "PolicyReason",
     "PolicyResult",
     "PreparedContext",
+    "ProjectInstructions",
+    "ProjectInstructionsError",
+    "ProjectInstructionsLoader",
     "ProviderError",
     "Risk",
     "RunLimits",

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from reliable_agent.domain.digest import is_sha256_hex
 from reliable_agent.domain.errors import DomainValidationError
 from reliable_agent.domain.messages import Message
 
@@ -106,3 +107,44 @@ class ContextEngine(Protocol):
     """
 
     async def prepare(self, state: ConversationState, budget: ContextBudget) -> PreparedContext: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectInstructions:
+    """一次加载到的项目指令（M3-T3）。
+
+    `source` 是相对于 workspace 根的路径（目前只可能是 `AGENTS.md`）；
+    `sha256` 与 `size_bytes` 用于 manifest 记录，让压缩结果可追溯到具体版本。
+    """
+
+    source: str
+    content: str
+    sha256: str
+    size_bytes: int
+
+    def __post_init__(self) -> None:
+        if not self.source:
+            raise DomainValidationError("source 不能为空")
+        if not isinstance(self.content, str):
+            raise DomainValidationError("content 必须是 str")
+        if not is_sha256_hex(self.sha256):
+            raise DomainValidationError("sha256 必须是 64 位十六进制摘要")
+        if isinstance(self.size_bytes, bool) or not isinstance(self.size_bytes, int):
+            raise DomainValidationError("size_bytes 必须是 int")
+        if self.size_bytes < 0:
+            raise DomainValidationError("size_bytes 不能为负")
+
+    def to_manifest(self) -> dict[str, object]:
+        """manifest 里记录项目指令来源与版本的字段。"""
+        return {
+            "source": self.source,
+            "sha256": self.sha256,
+            "size_bytes": self.size_bytes,
+        }
+
+
+@runtime_checkable
+class ProjectInstructionsLoader(Protocol):
+    """加载项目指令（ADR-0007 §3）。没有指令时返回 None，不报错。"""
+
+    async def load(self) -> ProjectInstructions | None: ...

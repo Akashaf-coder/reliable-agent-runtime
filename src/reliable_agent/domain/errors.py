@@ -64,6 +64,13 @@ class DomainValidationError(DomainError, ValueError):
     """构造期校验失败。同时继承 ValueError，调用方可按惯例捕获。"""
 
 
+class ProjectInstructionsError(DomainError):
+    """项目指令（AGENTS.md）无法安全加载：不是普通文件、越界、过大或非 UTF-8。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
 class ArtifactNotFoundError(DomainError):
     """引用的 artifact 不存在（引用格式合法，但存储里没有内容）。"""
 

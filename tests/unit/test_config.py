@@ -231,3 +231,11 @@ def test_context_rejects_non_positive_available_budget() -> None:
         )
 
     assert "context" in str(excinfo.value)
+
+
+def test_project_instructions_max_bytes_default_and_env() -> None:
+    assert Settings.from_env(environ={}).context.project_instructions_max_bytes == 64_000
+
+    settings = Settings.from_env(environ={"RAR_CONTEXT_PROJECT_INSTRUCTIONS_MAX_BYTES": "1000"})
+
+    assert settings.context.project_instructions_max_bytes == 1000
