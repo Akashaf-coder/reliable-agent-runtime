@@ -545,7 +545,7 @@ $ uv run pytest -q                    416 passed
 
 ### 4.1 M2 可靠工具执行
 
-**状态：进行中（T1–T4 完成，2026-12-15）**
+**状态：进行中（T1–T5 完成，2026-12-15）**
 
 范围收敛为：真实审批 + 工具执行治理（超时/取消/重试）+ 沙箱接口 + 故障注入。
 **容器沙箱降级为可选 extra**；`Sandbox unavailable` 必须显式失败或按配置降级并写事件。
@@ -557,8 +557,8 @@ $ uv run pytest -q                    416 passed
 | M2-T2 | 策略升级 | MEDIUM/local_write 走审批；grant 命中放行；HIGH/CRITICAL/external_write 不可覆盖 | ✅ 2026-11-19 |
 | M2-T3 | 循环审批流程 | 三段式、`WAITING_APPROVAL` 进出、三类事件、超时与取消、多调用串行 | ✅ 2026-12-04 |
 | M2-T4 | CLI 审批交互 | `InteractiveApprover`（y/N）、`--no-approval` | ✅ 2026-12-15 |
-| M2-T5 | 工具执行治理 | 基类级超时、外部取消的进程清理、有限重试（仅 retryable + 无副作用） | ⬜ 下一个 |
-| M2-T6 | 沙箱接口与显式降级 | `Sandbox` 协议、`UnavailableSandbox`、`PolicyContext.sandbox_available` 真实探测 | T2 |
+| M2-T5 | 工具执行治理 | 基类级超时、外部取消的进程清理、有限重试（仅 retryable + 无副作用） | ✅ 2026-12-15 |
+| M2-T6 | 沙箱接口与显式降级 | `Sandbox` 协议、`UnavailableSandbox`、`PolicyContext.sandbox_available` 真实探测 | ⬜ 下一个 |
 | M2-T7 | 故障注入、文档与回写 | `tests/failure_injection/`、`docs/security.md`、规范 v0.3 | 全部 |
 
 **M2-T1 已交付（2026-11-19）**
@@ -648,6 +648,31 @@ $ uv run pytest -q               482 passed
   配置校验里"设置了 `command_allowlist` 必须同时在预批准列表"的限制随之移除（旧测试已更新）。
 - **`--no-approval`**：非交互环境用 `DenyAllApprover`，调用直接得到 denied，不弹提示。
 
+**M2-T5 已交付（2026-12-15）**
+
+| 文件 | 改动 |
+|---|---|
+| `infrastructure/tools/base.py` | 基类级超时（`asyncio.timeout`，受运行 deadline 约束）；统一错误映射；有限重试 |
+| `infrastructure/tools/command.py` | 任何提前退出（基类超时 / 外层取消）都清理进程组；`_timeout_for` 尊重参数超时 |
+| `domain/context.py` | `ToolRuntimeConfig` 增加 `max_retries`、`retry_backoff_seconds` |
+| `config.py` | `[tools] max_retries`、`retry_backoff_seconds` 与环境变量覆盖 |
+| 测试 | `tests/unit/test_tool_governance.py` 11 条 + 命令工具的"外部取消清理进程组"用例 |
+
+```text
+$ uv run pytest -q               495 passed
+```
+
+关键点：
+
+- **超时统一**：工具自身不处理超时也受基类约束；`status=timeout` 由基类产生，
+  且超时预算不超过运行 deadline。外层 `task.cancel` 不会被误判为超时——它继续以
+  `CancelledError` 传播。
+- **重试的三道闸**：只对 `side_effect=none` 的工具重试；只重试 `error.retryable=True`；
+  次数有上限（默认 1 次，最多 5）。有副作用的调用绝不自动重试，因为 M2 还没有幂等键。
+- **外部取消的进程组清理**：`run_command` 的清理从"仅自身超时分支"移到了
+  `try/except BaseException` 的提前退出路径——基类超时或 task.cancel 都会 killpg。
+  新增测试用 `task.cancel()` 验证无残留孙进程。
+
 **各工单的验收要点**
 
 - **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
@@ -703,8 +728,8 @@ $ uv run pytest -q               482 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1 完成，M2-T1–T4 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-482 个测试。下一步是 M2-T5（工具执行治理），T6（沙箱接口）可并行。
+当前进度：**M1 完成，M2-T1–T5 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+495 个测试。下一步是 M2-T6（沙箱接口与显式降级）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -722,7 +747,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 13. ~~M2-T2（策略升级）~~ → 已完成，证据见 §4.1。
 14. ~~M2-T3（循环审批流程）~~ → 已完成，证据见 §4.1。
 15. ~~M2-T4（CLI 交互式审批）~~ → 已完成，证据见 §4.1。
-16. **下一步：M2-T5（工具执行治理）**；T6 可并行。
+16. ~~M2-T5（工具执行治理）~~ → 已完成，证据见 §4.1。
+17. **下一步：M2-T6（沙箱接口与显式降级）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

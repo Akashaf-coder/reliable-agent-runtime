@@ -15,6 +15,8 @@
   等待超时与取消、多调用串行；无审批人/超时/审批人异常一律按拒绝处理。
 - CLI 交互式审批：`InteractiveApprover`（先提示后读输入，默认拒绝）、`--no-approval`、
   `--approval-timeout` 与 `[policy] approval_timeout_seconds`；中风险工具在有审批人时可逐次确认。
+- 工具执行治理：基类级超时、统一错误映射、有限重试（仅无副作用且可重试的错误）、
+  `run_command` 在外部取消时也会清理整个进程组。
 
 ### 计划中
 

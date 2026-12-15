@@ -22,7 +22,6 @@ import os
 import signal
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar, cast
 
@@ -30,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from reliable_agent.domain.context import ToolContext
 from reliable_agent.domain.errors import ErrorCode, ToolError
+from reliable_agent.domain.ids import utc_now
 from reliable_agent.domain.risk import Risk, SideEffect
 from reliable_agent.domain.tools import ToolFailure
 from reliable_agent.infrastructure.tools.base import DeclaredTool, ToolOutcome
@@ -94,6 +94,11 @@ class RunCommandTool(DeclaredTool):
     def allowlist(self) -> frozenset[str]:
         return self._allowlist
 
+    def _timeout_for(self, params: BaseModel, ctx: ToolContext) -> float:
+        """命令允许用参数覆盖超时；基类仍会把它限制在运行 deadline 之内。"""
+        requested = cast(CommandArgs, params).timeout_seconds or ctx.config.default_timeout_seconds
+        return _resolve_timeout(requested, ctx)
+
     async def _run(self, args: BaseModel, ctx: ToolContext) -> ToolOutcome:
         params = cast(CommandArgs, args)
         executable = Path(params.argv[0]).name
@@ -107,7 +112,6 @@ class RunCommandTool(DeclaredTool):
             )
         _guard_arguments(params.argv[1:])
 
-        timeout = _resolve_timeout(params.timeout_seconds, ctx)
         limit = min(ctx.config.max_output_bytes, MAX_DETAILS_BYTES)
         started = time.monotonic()
 
@@ -123,18 +127,14 @@ class RunCommandTool(DeclaredTool):
         assert proc.stdout is not None
 
         try:
-            output, truncated = await asyncio.wait_for(_drain(proc.stdout, limit), timeout=timeout)
-        except TimeoutError:
+            output, truncated = await _drain(proc.stdout, limit)
+            returncode = await proc.wait()
+        except BaseException:
+            # 基类的 asyncio.timeout 会取消这一协程；外层取消也会。
+            # 任何提前退出都必须杀掉整个进程组，否则会留下孤儿进程。
             await _terminate_group(proc)
-            raise ToolFailure(
-                ToolError.of(
-                    ErrorCode.TIMEOUT,
-                    f"命令在 {timeout:.1f}s 内未完成，已终止整个进程组",
-                    details={"timeout_seconds": timeout},
-                )
-            ) from None
+            raise
 
-        returncode = await proc.wait()
         duration_ms = int((time.monotonic() - started) * 1000)
         text = output.decode("utf-8", errors="replace")
 
@@ -194,7 +194,7 @@ def _guard_arguments(arguments: Sequence[str]) -> None:
 
 def _resolve_timeout(requested: float | None, ctx: ToolContext) -> float:
     timeout = requested if requested is not None else ctx.config.default_timeout_seconds
-    remaining = ctx.remaining_seconds(datetime.now(UTC))
+    remaining = ctx.remaining_seconds(utc_now())
     if remaining is not None:
         timeout = min(timeout, remaining)
     return max(0.1, timeout)

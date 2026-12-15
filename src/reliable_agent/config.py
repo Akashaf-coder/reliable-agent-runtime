@@ -31,6 +31,8 @@ _ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     "RAR_MAX_TOOL_CALLS": ("runtime", "max_tool_calls"),
     "RAR_MAX_OUTPUT_BYTES": ("tools", "max_output_bytes"),
     "RAR_APPROVAL_TIMEOUT_SECONDS": ("policy", "approval_timeout_seconds"),
+    "RAR_TOOL_MAX_RETRIES": ("tools", "max_retries"),
+    "RAR_TOOL_RETRY_BACKOFF_SECONDS": ("tools", "retry_backoff_seconds"),
 }
 _API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
 
@@ -82,6 +84,9 @@ class ToolSettings(BaseModel):
     write_roots: list[str] = Field(default_factory=lambda: ["."])
     default_timeout_seconds: float = Field(default=30.0, gt=0)
     max_output_bytes: int = Field(default=200_000, ge=1024)
+    # 仅对无副作用工具生效；有副作用的调用绝不自动重试。
+    max_retries: int = Field(default=1, ge=0, le=5)
+    retry_backoff_seconds: float = Field(default=0.1, ge=0, le=30)
     # 空列表表示使用工具内置的窄白名单。
     command_allowlist: list[str] = Field(default_factory=list)
 
@@ -89,6 +94,8 @@ class ToolSettings(BaseModel):
         return ToolRuntimeConfig(
             default_timeout_seconds=self.default_timeout_seconds,
             max_output_bytes=self.max_output_bytes,
+            max_retries=self.max_retries,
+            retry_backoff_seconds=self.retry_backoff_seconds,
         )
 
 
@@ -183,12 +190,23 @@ def _merge_env(data: dict[str, Any], env: Mapping[str, str]) -> None:
 
 
 def _coerce(raw: str, field: str) -> Any:
-    if field in {"max_steps", "max_tool_calls", "max_output_bytes", "max_attempts"}:
+    if field in {
+        "max_steps",
+        "max_tool_calls",
+        "max_output_bytes",
+        "max_attempts",
+        "max_retries",
+    }:
         try:
             return int(raw)
         except ValueError as exc:
             raise ConfigError(f"需要整数，收到 {raw!r}", field=field) from exc
-    if field in {"deadline_seconds", "timeout_seconds", "approval_timeout_seconds"}:
+    if field in {
+        "deadline_seconds",
+        "timeout_seconds",
+        "approval_timeout_seconds",
+        "retry_backoff_seconds",
+    }:
         try:
             return float(raw)
         except ValueError as exc:

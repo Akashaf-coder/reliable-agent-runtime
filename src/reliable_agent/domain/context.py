@@ -51,12 +51,19 @@ class ToolRuntimeConfig:
 
     default_timeout_seconds: float = 30.0
     max_output_bytes: int = 200_000
+    # 仅对 side_effect=none 的工具生效；有副作用的调用重试必须带幂等键（M4 之后）。
+    max_retries: int = 1
+    retry_backoff_seconds: float = 0.1
 
     def __post_init__(self) -> None:
         if self.default_timeout_seconds <= 0:
             raise DomainValidationError("default_timeout_seconds 必须大于 0")
         if self.max_output_bytes <= 0:
             raise DomainValidationError("max_output_bytes 必须大于 0")
+        if self.max_retries < 0:
+            raise DomainValidationError("max_retries 不能为负")
+        if self.retry_backoff_seconds < 0:
+            raise DomainValidationError("retry_backoff_seconds 不能为负")
 
 
 @dataclass(frozen=True, slots=True)

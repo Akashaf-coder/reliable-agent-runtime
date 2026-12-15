@@ -10,13 +10,14 @@ import asyncio
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ValidationError
 
 from reliable_agent.domain.context import ToolContext
 from reliable_agent.domain.errors import DomainValidationError, ErrorCode, ToolError
+from reliable_agent.domain.ids import utc_now
 from reliable_agent.domain.risk import Risk, SideEffect
 from reliable_agent.domain.tools import ToolFailure, ToolResult, ToolResultStatus
 
@@ -88,7 +89,11 @@ class DeclaredTool(ABC):
         self.input_schema: Mapping[str, Any] = to_input_schema(self.args_model)
 
     async def execute(self, arguments: Mapping[str, Any], ctx: ToolContext) -> ToolResult:
-        """校验参数 → 执行 → 归一化错误与裁剪。异常不得穿透到循环层。"""
+        """校验参数 → （有限重试下）执行 → 归一化错误与裁剪。异常不得穿透到循环层。
+
+        重试只给 `side_effect=none` 的工具：有副作用的操作需要幂等键，M2 还没有，
+        因此绝不自动重试（规范 §7.4）。
+        """
         try:
             params = self.args_model.model_validate(dict(arguments))
         except ValidationError as exc:
@@ -98,13 +103,51 @@ class DeclaredTool(ABC):
                 metadata={"issues": [error["type"] for error in exc.errors()]},
             )
 
-        ctx.cancel_token.raise_if_set()
+        max_attempts = 1
+        if self.side_effect is SideEffect.NONE:
+            max_attempts += ctx.config.max_retries
 
+        attempt = 0
+        result: ToolResult | None = None
+        while attempt < max_attempts:
+            attempt += 1
+            ctx.cancel_token.raise_if_set()
+            result = await self._execute_once(params, ctx)
+
+            retryable = result.error is not None and result.error.retryable
+            if not retryable or attempt >= max_attempts:
+                break
+
+            delay = ctx.config.retry_backoff_seconds * (2 ** (attempt - 1))
+            if delay > 0:
+                await asyncio.sleep(delay)
+
+        assert result is not None  # max_attempts >= 1
+        if attempt > 1:
+            result = replace(result, metadata={**result.metadata, "attempts": attempt})
+        return result
+
+    async def _execute_once(self, params: BaseModel, ctx: ToolContext) -> ToolResult:
+        """单次执行：套上超时并归一化所有预期/未预期错误。"""
+        timeout = self._timeout_for(params, ctx)
         try:
-            outcome = await self._run(params, ctx)
+            async with asyncio.timeout(timeout):
+                outcome = await self._run(params, ctx)
+        except TimeoutError:
+            return ToolResult(
+                call_id=ctx.tool_call_id,
+                status=ToolResultStatus.TIMEOUT,
+                error=ToolError.of(
+                    ErrorCode.TIMEOUT,
+                    f"工具执行超过 {timeout:g}s，已取消",
+                    details={"timeout_seconds": timeout},
+                ),
+                metadata={"timeout_seconds": timeout},
+            )
         except ToolFailure as failure:
             return ToolResult.failure(ctx.tool_call_id, failure.error)
         except asyncio.CancelledError:
+            # 外层取消（用户取消 / task.cancel）必须向上传播，不能被当成超时吞掉。
             raise
         except OSError as exc:
             return ToolResult.failure(
@@ -119,8 +162,15 @@ class DeclaredTool(ABC):
                     f"工具内部错误: {type(exc).__name__}: {exc}",
                 ),
             )
-
         return self._wrap(ctx, outcome)
+
+    def _timeout_for(self, params: BaseModel, ctx: ToolContext) -> float:
+        """本次调用可用的时间预算：配置默认值，且不超过运行 deadline。"""
+        timeout = ctx.config.default_timeout_seconds
+        remaining = ctx.remaining_seconds(utc_now())
+        if remaining is not None:
+            timeout = min(timeout, remaining)
+        return max(0.001, timeout)
 
     @abstractmethod
     async def _run(self, args: BaseModel, ctx: ToolContext) -> ToolOutcome:

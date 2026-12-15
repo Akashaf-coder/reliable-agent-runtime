@@ -222,3 +222,27 @@ def _kill_matches(marker: str) -> None:
 
 def _real_path(path: Path) -> str:
     return os.path.realpath(str(path))
+
+
+@pytest.mark.skipif(shutil.which("pgrep") is None, reason="需要 pgrep 来检查残留进程")
+async def test_external_cancellation_kills_the_process_group(tmp_path: Path) -> None:
+    """外层取消（task.cancel / 基类超时）也必须清理进程组，而不只是自超时分支。"""
+    marker = f"rar-t6-cancel-{os.getpid()}"
+    target = _SleeperUntilKilled(marker)
+    tool = _tool(allowlist=[PYTHON])
+    ctx = make_tool_context(tmp_path)
+
+    task = asyncio.create_task(tool.execute({"argv": [PYTHON, "-c", target.code()]}, ctx))
+    await asyncio.sleep(0.3)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    for _ in range(30):
+        if not _process_matches(marker):
+            break
+        await asyncio.sleep(0.1)
+    else:
+        _kill_matches(marker)
+        pytest.fail("取消后仍有残留进程，进程组未被清理")
