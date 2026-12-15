@@ -70,6 +70,19 @@ class Policy(Protocol):
 
 
 @runtime_checkable
+class Sandbox(Protocol):
+    """隔离沙箱的能力探测（规范 §8.3；M2-T6）。
+
+    M2 只定义"有没有可用的隔离层"这一件事；真正的容器执行面在引入适配器时
+    再扩展接口，并需要新的 ADR（类型只增不减）。
+    """
+
+    name: str
+
+    def probe(self) -> bool: ...
+
+
+@runtime_checkable
 class ApprovalProvider(Protocol):
     """向人请示一次工具调用（ADR-0006 §2）。
 

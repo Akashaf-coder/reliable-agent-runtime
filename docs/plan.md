@@ -545,7 +545,7 @@ $ uv run pytest -q                    416 passed
 
 ### 4.1 M2 可靠工具执行
 
-**状态：进行中（T1–T5 完成，2026-12-15）**
+**状态：进行中（T1–T6 完成，2026-12-15）**
 
 范围收敛为：真实审批 + 工具执行治理（超时/取消/重试）+ 沙箱接口 + 故障注入。
 **容器沙箱降级为可选 extra**；`Sandbox unavailable` 必须显式失败或按配置降级并写事件。
@@ -558,8 +558,8 @@ $ uv run pytest -q                    416 passed
 | M2-T3 | 循环审批流程 | 三段式、`WAITING_APPROVAL` 进出、三类事件、超时与取消、多调用串行 | ✅ 2026-12-04 |
 | M2-T4 | CLI 审批交互 | `InteractiveApprover`（y/N）、`--no-approval` | ✅ 2026-12-15 |
 | M2-T5 | 工具执行治理 | 基类级超时、外部取消的进程清理、有限重试（仅 retryable + 无副作用） | ✅ 2026-12-15 |
-| M2-T6 | 沙箱接口与显式降级 | `Sandbox` 协议、`UnavailableSandbox`、`PolicyContext.sandbox_available` 真实探测 | ⬜ 下一个 |
-| M2-T7 | 故障注入、文档与回写 | `tests/failure_injection/`、`docs/security.md`、规范 v0.3 | 全部 |
+| M2-T6 | 沙箱接口与显式降级 | `Sandbox` 协议、`UnavailableSandbox`、`PolicyContext.sandbox_available` 真实探测 | ✅ 2026-12-15 |
+| M2-T7 | 故障注入、文档与回写 | `tests/failure_injection/`、`docs/security.md`、规范 v0.3 | ⬜ 下一个 |
 
 **M2-T1 已交付（2026-11-19）**
 
@@ -673,6 +673,25 @@ $ uv run pytest -q               495 passed
   `try/except BaseException` 的提前退出路径——基类超时或 task.cancel 都会 killpg。
   新增测试用 `task.cancel()` 验证无残留孙进程。
 
+**M2-T6 已交付（2026-12-15）**
+
+| 文件 | 改动 |
+|---|---|
+| `domain/protocols.py` | `Sandbox` 协议（`name` + `probe()`，执行面留待真实容器适配器） |
+| `infrastructure/sandbox/` | `UnavailableSandbox`（`probe()` 恒 False，带原因） |
+| `application/tool_registry.py` | `sandbox_available` 属性；`PolicyContext` 用真实探测值而非硬编码 False |
+| `application/services.py` | `sandbox` 注入；`[sandbox] required = true` 且不可用时装配阶段抛 `ConfigError` |
+| `config.py` | `[sandbox] required` 与 `RAR_SANDBOX_REQUIRED` |
+| 测试 | `tests/unit/test_sandbox.py` 14 条 |
+
+```text
+$ uv run pytest -q               509 passed
+```
+
+关键点：**不伪装已隔离**——没有注入沙箱时探测结果为 False；配置要求沙箱时在装配阶段直接失败，
+而不是让工具在"看起来被隔离"的假象下执行。容器适配器本身仍是可选 extra（M6 前按需接入），
+M2 交付的是接口、探测与显式降级语义。
+
 **各工单的验收要点**
 
 - **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
@@ -728,8 +747,8 @@ $ uv run pytest -q               495 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1 完成，M2-T1–T5 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-495 个测试。下一步是 M2-T6（沙箱接口与显式降级）。
+当前进度：**M1 完成，M2-T1–T6 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+509 个测试。下一步是 M2-T7（故障注入、security.md、规范 v0.3），之后 M2 关闭。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -748,7 +767,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 14. ~~M2-T3（循环审批流程）~~ → 已完成，证据见 §4.1。
 15. ~~M2-T4（CLI 交互式审批）~~ → 已完成，证据见 §4.1。
 16. ~~M2-T5（工具执行治理）~~ → 已完成，证据见 §4.1。
-17. **下一步：M2-T6（沙箱接口与显式降级）**。
+17. ~~M2-T6（沙箱接口与显式降级）~~ → 已完成，证据见 §4.1。
+18. **下一步：M2-T7（故障注入、文档与规范回写 v0.3）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

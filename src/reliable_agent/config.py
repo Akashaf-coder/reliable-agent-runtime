@@ -33,6 +33,7 @@ _ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     "RAR_APPROVAL_TIMEOUT_SECONDS": ("policy", "approval_timeout_seconds"),
     "RAR_TOOL_MAX_RETRIES": ("tools", "max_retries"),
     "RAR_TOOL_RETRY_BACKOFF_SECONDS": ("tools", "retry_backoff_seconds"),
+    "RAR_SANDBOX_REQUIRED": ("sandbox", "required"),
 }
 _API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
 
@@ -77,6 +78,13 @@ class PolicySettings(BaseModel):
     approval_timeout_seconds: float = Field(default=300.0, gt=0)
 
 
+class SandboxSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # True 时要求有可用的隔离层；不可用时装配阶段显式失败（规范 §8.3）。
+    required: bool = False
+
+
 class ToolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -106,6 +114,7 @@ class Settings(BaseModel):
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     tools: ToolSettings = Field(default_factory=ToolSettings)
     policy: PolicySettings = Field(default_factory=PolicySettings)
+    sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
 
     # ---- 加载 -------------------------------------------------------------
 
@@ -211,6 +220,13 @@ def _coerce(raw: str, field: str) -> Any:
             return float(raw)
         except ValueError as exc:
             raise ConfigError(f"需要数字，收到 {raw!r}", field=field) from exc
+    if field == "required":
+        lowered = raw.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off"}:
+            return False
+        raise ConfigError(f"需要布尔值，收到 {raw!r}", field=field)
     return raw
 
 

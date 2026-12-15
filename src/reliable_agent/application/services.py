@@ -23,9 +23,11 @@ from reliable_agent.domain.protocols import (
     ConversationGuard,
     EventSink,
     ModelProvider,
+    Sandbox,
 )
 from reliable_agent.domain.state import ConversationState, RunLimits, RunResult
 from reliable_agent.infrastructure.providers.openai_compat import OpenAICompatibleProvider
+from reliable_agent.infrastructure.sandbox import UnavailableSandbox
 from reliable_agent.infrastructure.tools import ReadFileTool, RunCommandTool, SearchTextTool
 
 
@@ -41,6 +43,7 @@ class AgentService:
         events: EventSink | None = None,
         guard: ConversationGuard | None = None,
         approver: ApprovalProvider | None = None,
+        sandbox: Sandbox | None = None,
     ) -> None:
         if not workspace.is_dir():
             raise ConfigError(f"工作区不存在或不是目录: {workspace}")
@@ -50,6 +53,13 @@ class AgentService:
         self._guard: ConversationGuard = guard or InMemoryConversationGuard()
         # 没有审批人时，中风险工具不注册，策略也不会放行（fail-closed）。
         self._approver = approver
+        self._sandbox: Sandbox = sandbox or UnavailableSandbox()
+        if settings.sandbox.required and not self._sandbox.probe():
+            detail = getattr(self._sandbox, "reason", self._sandbox.name)
+            raise ConfigError(
+                f"配置要求沙箱，但当前没有可用的隔离层（{detail}）",
+                field="sandbox.required",
+            )
         self._provider = provider or self._build_provider()
         self._tools = self._build_registry()
         self._read_roots = self._resolve_roots(settings.tools.read_roots)
@@ -73,7 +83,7 @@ class AgentService:
 
     def _build_registry(self) -> InMemoryToolRegistry:
         policy = StaticRiskPolicy(allowed_medium_tools=self._settings.policy.allowed_medium_tools)
-        registry = InMemoryToolRegistry(policy)
+        registry = InMemoryToolRegistry(policy, sandbox=self._sandbox)
         registry.register(ReadFileTool())
         registry.register(SearchTextTool())
         # 中风险命令工具在两种情况下才注册：被配置预批准，或有审批人可逐次确认。

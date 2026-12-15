@@ -17,6 +17,8 @@
   `--approval-timeout` 与 `[policy] approval_timeout_seconds`；中风险工具在有审批人时可逐次确认。
 - 工具执行治理：基类级超时、统一错误映射、有限重试（仅无副作用且可重试的错误）、
   `run_command` 在外部取消时也会清理整个进程组。
+- 沙箱接口：`Sandbox` 协议、`UnavailableSandbox`；`PolicyContext.sandbox_available` 使用真实探测；
+  `[sandbox] required = true` 且不可用时装配阶段显式失败。
 
 ### 计划中
 

@@ -19,7 +19,7 @@ from reliable_agent.domain.digest import stable_digest
 from reliable_agent.domain.errors import DomainValidationError, ErrorCode, ToolError
 from reliable_agent.domain.messages import ToolCall
 from reliable_agent.domain.policy import PolicyDecision
-from reliable_agent.domain.protocols import Policy
+from reliable_agent.domain.protocols import Policy, Sandbox
 from reliable_agent.domain.tools import Tool, ToolResult, ToolResultStatus
 
 _NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -28,11 +28,17 @@ _NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 class InMemoryToolRegistry:
     """M1 注册表：进程内、按注册顺序暴露 schema。"""
 
-    __slots__ = ("_policy", "_tools")
+    __slots__ = ("_policy", "_sandbox", "_tools")
 
-    def __init__(self, policy: Policy) -> None:
+    def __init__(self, policy: Policy, *, sandbox: Sandbox | None = None) -> None:
         self._policy = policy
+        # 没有注入沙箱时，探测结果恒为 False：不伪装已隔离。
+        self._sandbox = sandbox
         self._tools: dict[str, Tool] = {}
+
+    @property
+    def sandbox_available(self) -> bool:
+        return self._sandbox is not None and self._sandbox.probe()
 
     # ---- 注册 -------------------------------------------------------------
 
@@ -129,7 +135,7 @@ class InMemoryToolRegistry:
             declared_side_effect=tool.side_effect,
             normalized_args=call.arguments,
             args_digest=stable_digest(dict(call.arguments)),
-            sandbox_available=False,  # T6 接入真实探测；在此之前一律视为不可用
+            sandbox_available=self.sandbox_available,
             grants=tuple(ctx.approvals),
             prior_calls=(),
         )
