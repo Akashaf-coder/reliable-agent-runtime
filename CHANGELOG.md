@@ -5,7 +5,7 @@
 
 ## [Unreleased]
 
-### 进行中（M2）
+### 进行中（M2 已完成，M3 开工）
 
 - 审批领域类型：`ApprovalRequest` / `ApprovalDecision` / `ApprovalProvider`，
   `ToolContext` 新增 `approvals` 字段（ADR-0006）。
@@ -20,11 +20,11 @@
 - 沙箱接口：`Sandbox` 协议、`UnavailableSandbox`；`PolicyContext.sandbox_available` 使用真实探测；
   `[sandbox] required = true` 且不可用时装配阶段显式失败。
 - 故障注入测试（审批前/中/后）与 `docs/security.md`（威胁模型、控制、11 条已知限制）。
+- M3 设计定稿：ADR-0007（预算、artifact、结构化摘要、保守降级、上下文分层）。
 
 ### 计划中
 
-- M2：Policy 动态判定、审批通道、超时/取消/重试统一、故障注入测试。
-- M3：ContextEngine、工具输出裁剪与结构化压缩。
+- M3：ContextEngine、工具输出裁剪与 artifact 化、`AGENTS.md` 根目录加载、确定性结构化摘要（ADR-0007）。
 - M4：SQLite 持久化、`commit()` 事务、租约与 fencing、resume。
 - M6：Skills、MCP、subagent、发布材料。
 

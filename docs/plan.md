@@ -741,9 +741,42 @@ $ uv run pytest -q               516 passed
 
 ### 4.2 M3 Context Engineering
 
-- MVP 只做三件事：工具输出裁剪与 artifact 引用、`AGENTS.md` 分层加载、结构化摘要（含 manifest）。
-- **砍掉"确定性裁剪"阶段**（收益低、规则复杂且难验证），在 ADR 中记录理由。
-- 退出条件：超长会话可在预算内继续；压缩前后任务状态一致性测试通过。
+**状态：进行中（ADR-0007 已定稿，2026-12-15）**
+
+按 [ADR-0007](./adr/0007-context-compaction.md)：M3 做预算抽象、工具输出裁剪/artifact 化、
+`AGENTS.md` 根目录加载、确定性结构化摘要、保守降级与 manifest。
+**砍掉"确定性裁剪"阶段**（收益低、规则复杂且难验证），在 ADR 中记录理由。
+
+| # | 工单 | 核心交付 | 依赖 |
+|---|---|---|---|
+| M3-T1 | Token 估算器与预算配置 | `TokenEstimator` 协议、`heuristic-v1`、`ContextBudget`/`PreparedContext` 类型、`[context]` 配置 | — |
+| M3-T2 | Artifact 存储 | `FileArtifactStore`（内容寻址，`<workspace>/.runtime/artifacts/`）、`InMemoryArtifactStore`、`artifact:<sha256>` 引用校验 | — |
+| M3-T3 | 项目指令加载 | `ProjectInstructionsLoader`：只读 workspace 根 `AGENTS.md`，记录来源、sha256 与大小上限 | T1 |
+| M3-T4 | ContextEngine 与循环接入 | `DefaultContextEngine.prepare`、工具输出裁剪到 artifact、预算估算含 schema/system、循环每步调用并写 `context.compacted` | T1、T2、T3 |
+| M3-T5 | 结构化摘要与保守降级 | `Summarizer` 协议、`DeterministicSummarizer`、锚点保留、degraded fallback、`ContextBudgetExceeded` | T4 |
+| M3-T6 | 长上下文 benchmark、规范 v0.4、关闭 M3 | 超长会话 case、信息保留断言、规范回写与退出条件对照 | 全部 |
+
+**各工单的验收要点**
+
+- **T1**：`available = max_input_tokens - reserved_output_tokens - safety_margin_tokens`
+  必须为正；估算器 ASCII/CJK/空串/单调性有测试；manifest 标记 `estimator` 与 `is_estimate`；
+  工具 schema 与 system 指令计入估算。
+- **T2**：内容寻址（相同内容同 ref）；ref 必须是 `artifact:<64位hex>`，非法引用拒绝；
+  缺失文件给出可诊断错误；路径不越出 artifact 根；测试用内存实现满足同一协议。
+- **T3**：只从 workspace 根受信路径加载；文件缺失不报错；超过大小上限显式报错/截断；
+  来源与 sha256 写入 manifest；**嵌套 `AGENTS.md` 不在范围**（写入已知限制）。
+- **T4**：`prepare()` 不改 `state.messages`；不超预算时原样返回（`compaction_applied=false`）；
+  超单条工具输出阈值即裁剪并存 artifact；循环改用 `PreparedContext.messages`；
+  `context.compacted` 事件只带 manifest（不含原文）。
+- **T5**：摘要字段与规范 §9.4 对齐；只从既有事实提取，不编造；
+  锚点（system/当前目标/未完成调用/最近错误/`facts`）与最近窗口保留且不拆工具调用对；
+  摘要失败 → 保守降级 + manifest `degraded=true`；仍超预算 → `ContextBudgetExceeded`。
+- **T6**：新增超长会话 benchmark case；退出条件：人工构造的超长会话可在预算内继续；
+  压缩后保留当前目标、关键决策、文件变化、未完成调用和下一步；
+  压缩策略可替换、失败有保守降级和可观测事件；benchmark 报告上下文规模、任务结果和信息保留情况。
+
+**已知限制（M3）**：模型总结式压缩、确定性裁剪阶段、嵌套 `AGENTS.md`、周期性/用户显式触发的压缩
+均不在 M3（见 ADR-0007 §已知限制）。
 
 ### 4.3 M4 状态恢复与可观测性
 
@@ -771,8 +804,8 @@ $ uv run pytest -q               516 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1、M2 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-516 个测试，规范 v0.3。下一阶段是 M3（Context Engineering）。
+当前进度：**M1、M2 完成，M3 开工（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+516 个测试，规范 v0.3。M3 的压缩设计见 ADR-0007，六个工单见 §4.2。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -793,7 +826,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 16. ~~M2-T5（工具执行治理）~~ → 已完成，证据见 §4.1。
 17. ~~M2-T6（沙箱接口与显式降级）~~ → 已完成，证据见 §4.1。
 18. ~~M2-T7（故障注入、文档与规范回写 v0.3）~~ → 已完成，M2 关闭，证据见 §4.1。
-19. **下一步：M3 规划**——ContextEngine、工具输出裁剪与 artifact 化、AGENTS.md 分层加载、结构化摘要。
+19. ~~M3 规划~~ → ADR-0007 已定稿，工单见 §4.2。
+20. **下一步：M3-T1（Token 估算器与预算配置）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

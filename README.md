@@ -23,6 +23,7 @@
 | [docs/adr/0004](docs/adr/0004-conversation-concurrency.md) | 会话并发模型：一会话一活跃 run、租约键、fencing |
 | [docs/adr/0005](docs/adr/0005-run-termination.md) | 终止原因与 `LIMIT_REACHED` 终态 |
 | [docs/adr/0006](docs/adr/0006-approval-protocol.md) | 审批协议：三段式、授权绑定、硬拒绝不可覆盖 |
+| [docs/adr/0007](docs/adr/0007-context-compaction.md) | 上下文压缩与记忆模型：预算、artifact、结构化摘要、保守降级 |
 | [AGENTS.md](AGENTS.md) | 在本书库工作的 Agent 规则 |
 
 ## 设计要点
