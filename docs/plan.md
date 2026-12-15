@@ -716,6 +716,29 @@ $ uv run pytest -q               516 passed
 
 **M2 仍存在的限制**（详见 `docs/security.md` §3）：无容器沙箱、命令参数守卫无法挡住工作区内指向外部的符号链接、审批仅进程内、无持久化、无流式、无上下文压缩。
 
+**M3-T1 已交付（2026-12-15）**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/context_engine.py` | `ContextBudget`（含 `available_input_tokens` 校验）、`PreparedContext`、`TokenEstimator` 协议、`ContextEngine` 协议、`PER_MESSAGE_OVERHEAD = 4` |
+| `application/token_estimator.py` | `HeuristicTokenEstimator`（`heuristic-v1`）、`estimate_messages`、`estimator_manifest` |
+| `config.py` | `[context]` 五个配置项 + `RAR_CONTEXT_*` 环境变量 + 可用预算必须为正的校验 |
+| 测试 | `tests/unit/test_context_types.py` 23 条 + `test_config.py` 3 条 |
+
+```text
+$ uv run pytest -q               541 passed
+```
+
+设计细节：
+
+- 预算公式 `available = max_input_tokens - reserved_output_tokens - safety_margin_tokens`，
+  结果必须为正；否则在构造/配置阶段就报错，而不是等到压缩时才发现放不下。
+- `heuristic-v1`：ASCII 4 字符/token，非 ASCII（含 CJK/emoji）1.5 字符/token，向上取整；
+  消息序列每条另加 4 token 固定开销。非 ASCII 保守高估。
+- `PreparedContext.messages` 归一为 tuple、`manifest` 浅冻结；`estimated_tokens` 拒绝负值与 bool。
+- `estimator_manifest()` 固定输出 `{"estimator": "heuristic-v1", "is_estimate": true}`，
+  后续 manifest 直接复用它，避免各处手写估算器字段。
+
 **各工单的验收要点**
 
 - **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
@@ -741,7 +764,7 @@ $ uv run pytest -q               516 passed
 
 ### 4.2 M3 Context Engineering
 
-**状态：进行中（ADR-0007 已定稿，2026-12-15）**
+**状态：进行中（T1 完成，2026-12-15）**
 
 按 [ADR-0007](./adr/0007-context-compaction.md)：M3 做预算抽象、工具输出裁剪/artifact 化、
 `AGENTS.md` 根目录加载、确定性结构化摘要、保守降级与 manifest。
@@ -749,8 +772,8 @@ $ uv run pytest -q               516 passed
 
 | # | 工单 | 核心交付 | 依赖 |
 |---|---|---|---|
-| M3-T1 | Token 估算器与预算配置 | `TokenEstimator` 协议、`heuristic-v1`、`ContextBudget`/`PreparedContext` 类型、`[context]` 配置 | — |
-| M3-T2 | Artifact 存储 | `FileArtifactStore`（内容寻址，`<workspace>/.runtime/artifacts/`）、`InMemoryArtifactStore`、`artifact:<sha256>` 引用校验 | — |
+| M3-T1 | Token 估算器与预算配置 | `TokenEstimator` 协议、`heuristic-v1`、`ContextBudget`/`PreparedContext` 类型、`[context]` 配置 | ✅ 2026-12-15 |
+| M3-T2 | Artifact 存储 | `FileArtifactStore`（内容寻址，`<workspace>/.runtime/artifacts/`）、`InMemoryArtifactStore`、`artifact:<sha256>` 引用校验 | ⬜ 下一个 |
 | M3-T3 | 项目指令加载 | `ProjectInstructionsLoader`：只读 workspace 根 `AGENTS.md`，记录来源、sha256 与大小上限 | T1 |
 | M3-T4 | ContextEngine 与循环接入 | `DefaultContextEngine.prepare`、工具输出裁剪到 artifact、预算估算含 schema/system、循环每步调用并写 `context.compacted` | T1、T2、T3 |
 | M3-T5 | 结构化摘要与保守降级 | `Summarizer` 协议、`DeterministicSummarizer`、锚点保留、degraded fallback、`ContextBudgetExceeded` | T4 |
@@ -804,8 +827,8 @@ $ uv run pytest -q               516 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1、M2 完成，M3 开工（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-516 个测试，规范 v0.3。M3 的压缩设计见 ADR-0007，六个工单见 §4.2。
+当前进度：**M1、M2 完成，M3-T1 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+541 个测试。下一步是 M3-T2（Artifact 存储）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -827,7 +850,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 17. ~~M2-T6（沙箱接口与显式降级）~~ → 已完成，证据见 §4.1。
 18. ~~M2-T7（故障注入、文档与规范回写 v0.3）~~ → 已完成，M2 关闭，证据见 §4.1。
 19. ~~M3 规划~~ → ADR-0007 已定稿，工单见 §4.2。
-20. **下一步：M3-T1（Token 估算器与预算配置）**。
+20. ~~M3-T1（Token 估算器与预算配置）~~ → 已完成，证据见 §4.2。
+21. **下一步：M3-T2（Artifact 存储）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

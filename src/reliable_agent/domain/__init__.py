@@ -16,6 +16,13 @@ from reliable_agent.domain.context import (
     ToolContext,
     ToolRuntimeConfig,
 )
+from reliable_agent.domain.context_engine import (
+    PER_MESSAGE_OVERHEAD,
+    ContextBudget,
+    ContextEngine,
+    PreparedContext,
+    TokenEstimator,
+)
 from reliable_agent.domain.errors import (
     DomainError,
     DomainValidationError,
@@ -53,12 +60,15 @@ from reliable_agent.domain.state import (
 from reliable_agent.domain.tools import Tool, ToolFailure, ToolResult, ToolResultStatus
 
 __all__ = [
+    "PER_MESSAGE_OVERHEAD",
     "TERMINAL_STATUSES",
     "TERMINATION_TO_STATUS",
     "Approval",
     "ApprovalDecision",
     "ApprovalRequest",
     "CancelToken",
+    "ContextBudget",
+    "ContextEngine",
     "ConversationBusyError",
     "ConversationState",
     "DomainError",
@@ -76,6 +86,7 @@ __all__ = [
     "PolicyDecision",
     "PolicyReason",
     "PolicyResult",
+    "PreparedContext",
     "ProviderError",
     "Risk",
     "RunLimits",
@@ -85,6 +96,7 @@ __all__ = [
     "RunTermination",
     "RuntimeEvent",
     "SideEffect",
+    "TokenEstimator",
     "Tool",
     "ToolCall",
     "ToolCallRecord",

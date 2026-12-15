@@ -191,7 +191,7 @@ M4 表设计草案（仅供评审，正式版随 M4 工单定稿）：
 | §6.2 AgentLoop | T4 | ✅ |
 | §6.3 ToolRegistry | T5 | ✅ |
 | §6.4 ConversationState | T2（字段与方法）/ M4（乐观锁） | 🟡 |
-| §6.5 ContextEngine | M3 | ⬜ |
+| §6.5 ContextEngine | M3-T1 类型与估算器 ✅ / 引擎 M3-T4 | 🟡 |
 | §6.6 Policy | 固定判定顺序、授权绑定、硬拒绝不可覆盖、预批准 | ✅ |
 | §6.7 Persistence | M4 | ⬜ |
 | §6.8 Tracing | T4 事件 / M4 脱敏后端 | ⬜ |

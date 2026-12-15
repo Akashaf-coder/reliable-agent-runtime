@@ -13,11 +13,12 @@ import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from reliable_agent.domain.context import ToolRuntimeConfig
+from reliable_agent.domain.context_engine import ContextBudget
 from reliable_agent.domain.state import RunLimits
 
 DEFAULT_CONFIG_FILE: Final[str] = "reliable-agent.toml"
@@ -34,6 +35,11 @@ _ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     "RAR_TOOL_MAX_RETRIES": ("tools", "max_retries"),
     "RAR_TOOL_RETRY_BACKOFF_SECONDS": ("tools", "retry_backoff_seconds"),
     "RAR_SANDBOX_REQUIRED": ("sandbox", "required"),
+    "RAR_CONTEXT_MAX_INPUT_TOKENS": ("context", "max_input_tokens"),
+    "RAR_CONTEXT_RESERVED_OUTPUT_TOKENS": ("context", "reserved_output_tokens"),
+    "RAR_CONTEXT_SAFETY_MARGIN_TOKENS": ("context", "safety_margin_tokens"),
+    "RAR_CONTEXT_MAX_TOOL_OUTPUT_TOKENS": ("context", "max_tool_output_tokens"),
+    "RAR_CONTEXT_KEEP_RECENT_MESSAGES": ("context", "keep_recent_messages"),
 }
 _API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
 
@@ -85,6 +91,32 @@ class SandboxSettings(BaseModel):
     required: bool = False
 
 
+class ContextSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_input_tokens: int = Field(default=128_000, ge=1)
+    reserved_output_tokens: int = Field(default=2048, ge=0)
+    safety_margin_tokens: int = Field(default=512, ge=0)
+    max_tool_output_tokens: int = Field(default=2000, ge=1)
+    keep_recent_messages: int = Field(default=6, ge=1)
+
+    @model_validator(mode="after")
+    def _budget_is_positive(self) -> Self:
+        available = self.max_input_tokens - self.reserved_output_tokens - self.safety_margin_tokens
+        if available <= 0:
+            raise ValueError(
+                "context.max_input_tokens 必须大于 reserved_output_tokens + safety_margin_tokens"
+            )
+        return self
+
+    def to_budget(self) -> ContextBudget:
+        return ContextBudget(
+            max_input_tokens=self.max_input_tokens,
+            reserved_output_tokens=self.reserved_output_tokens,
+            safety_margin_tokens=self.safety_margin_tokens,
+        )
+
+
 class ToolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -115,6 +147,7 @@ class Settings(BaseModel):
     tools: ToolSettings = Field(default_factory=ToolSettings)
     policy: PolicySettings = Field(default_factory=PolicySettings)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
+    context: ContextSettings = Field(default_factory=ContextSettings)
 
     # ---- 加载 -------------------------------------------------------------
 
@@ -205,6 +238,11 @@ def _coerce(raw: str, field: str) -> Any:
         "max_output_bytes",
         "max_attempts",
         "max_retries",
+        "max_input_tokens",
+        "reserved_output_tokens",
+        "safety_margin_tokens",
+        "max_tool_output_tokens",
+        "keep_recent_messages",
     }:
         try:
             return int(raw)

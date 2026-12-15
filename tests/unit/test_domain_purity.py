@@ -56,6 +56,7 @@ def test_domain_module_count_is_intentional() -> None:
         "__init__.py",
         "approval.py",
         "context.py",
+        "context_engine.py",
         "digest.py",
         "errors.py",
         "events.py",

@@ -187,3 +187,47 @@ def test_command_allowlist_is_accepted_with_policy_permission(tmp_path: Path) ->
     settings = Settings.load(config, environ={})
 
     assert settings.tools.command_allowlist == ["ls", "wc"]
+
+
+def test_context_defaults() -> None:
+    settings = Settings.from_env(environ={})
+
+    assert settings.context.max_input_tokens == 128_000
+    assert settings.context.reserved_output_tokens == 2048
+    assert settings.context.safety_margin_tokens == 512
+    assert settings.context.max_tool_output_tokens == 2000
+    assert settings.context.keep_recent_messages == 6
+    budget = settings.context.to_budget()
+    assert budget.available_input_tokens == 128_000 - 2048 - 512
+
+
+def test_context_env_overrides() -> None:
+    settings = Settings.from_env(
+        environ={
+            "RAR_CONTEXT_MAX_INPUT_TOKENS": "8000",
+            "RAR_CONTEXT_RESERVED_OUTPUT_TOKENS": "1000",
+            "RAR_CONTEXT_SAFETY_MARGIN_TOKENS": "100",
+            "RAR_CONTEXT_MAX_TOOL_OUTPUT_TOKENS": "500",
+            "RAR_CONTEXT_KEEP_RECENT_MESSAGES": "4",
+        }
+    )
+
+    assert settings.context.max_input_tokens == 8000
+    assert settings.context.reserved_output_tokens == 1000
+    assert settings.context.safety_margin_tokens == 100
+    assert settings.context.max_tool_output_tokens == 500
+    assert settings.context.keep_recent_messages == 4
+    assert settings.context.to_budget().available_input_tokens == 6900
+
+
+def test_context_rejects_non_positive_available_budget() -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        Settings.from_env(
+            environ={
+                "RAR_CONTEXT_MAX_INPUT_TOKENS": "1000",
+                "RAR_CONTEXT_RESERVED_OUTPUT_TOKENS": "900",
+                "RAR_CONTEXT_SAFETY_MARGIN_TOKENS": "100",
+            }
+        )
+
+    assert "context" in str(excinfo.value)
