@@ -151,14 +151,29 @@ def test_policy_allowlist_is_loaded(tmp_path: Path) -> None:
     assert settings.policy.allowed_medium_tools == ["run_command"]
 
 
-def test_command_allowlist_requires_policy_permission(tmp_path: Path) -> None:
+def test_command_allowlist_allows_per_call_approval(tmp_path: Path) -> None:
+    """M2 起不再要求预批准：命令白名单可以配合逐次审批使用。"""
     config = tmp_path / "reliable-agent.toml"
     config.write_text('[tools]\ncommand_allowlist = ["ls"]\n', encoding="utf-8")
 
-    with pytest.raises(ConfigError) as excinfo:
-        Settings.load(config, environ={})
+    settings = Settings.load(config, environ={})
 
-    assert "run_command" in str(excinfo.value)
+    assert settings.tools.command_allowlist == ["ls"]
+
+
+def test_approval_timeout_default_and_env_override() -> None:
+    assert Settings.from_env(environ={}).policy.approval_timeout_seconds == 300.0
+
+    settings = Settings.from_env(environ={"RAR_APPROVAL_TIMEOUT_SECONDS": "30"})
+
+    assert settings.policy.approval_timeout_seconds == 30.0
+
+
+def test_approval_timeout_must_be_positive() -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        Settings.from_env(environ={"RAR_APPROVAL_TIMEOUT_SECONDS": "0"})
+
+    assert excinfo.value.field == "policy.approval_timeout_seconds"
 
 
 def test_command_allowlist_is_accepted_with_policy_permission(tmp_path: Path) -> None:

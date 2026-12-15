@@ -18,7 +18,12 @@ from reliable_agent.config import ConfigError, Settings
 from reliable_agent.domain.events import RuntimeEvent
 from reliable_agent.domain.ids import new_id, to_iso, utc_now
 from reliable_agent.domain.messages import Message
-from reliable_agent.domain.protocols import ConversationGuard, EventSink, ModelProvider
+from reliable_agent.domain.protocols import (
+    ApprovalProvider,
+    ConversationGuard,
+    EventSink,
+    ModelProvider,
+)
 from reliable_agent.domain.state import ConversationState, RunLimits, RunResult
 from reliable_agent.infrastructure.providers.openai_compat import OpenAICompatibleProvider
 from reliable_agent.infrastructure.tools import ReadFileTool, RunCommandTool, SearchTextTool
@@ -35,6 +40,7 @@ class AgentService:
         provider: ModelProvider | None = None,
         events: EventSink | None = None,
         guard: ConversationGuard | None = None,
+        approver: ApprovalProvider | None = None,
     ) -> None:
         if not workspace.is_dir():
             raise ConfigError(f"工作区不存在或不是目录: {workspace}")
@@ -42,6 +48,8 @@ class AgentService:
         self._workspace = workspace.resolve()
         self._events: EventSink = events or NullEventSink()
         self._guard: ConversationGuard = guard or InMemoryConversationGuard()
+        # 没有审批人时，中风险工具不注册，策略也不会放行（fail-closed）。
+        self._approver = approver
         self._provider = provider or self._build_provider()
         self._tools = self._build_registry()
         self._read_roots = self._resolve_roots(settings.tools.read_roots)
@@ -68,8 +76,12 @@ class AgentService:
         registry = InMemoryToolRegistry(policy)
         registry.register(ReadFileTool())
         registry.register(SearchTextTool())
-        # 只有操作者显式允许时才注册命令工具：不给模型暴露"调了也会被拒"的工具。
-        if "run_command" in self._settings.policy.allowed_medium_tools:
+        # 中风险命令工具在两种情况下才注册：被配置预批准，或有审批人可逐次确认。
+        # 两者都没有时不暴露——不给模型"调了也会被拒"的工具。
+        if (
+            "run_command" in self._settings.policy.allowed_medium_tools
+            or self._approver is not None
+        ):
             registry.register(
                 RunCommandTool(allowlist=self._settings.tools.command_allowlist or None)
             )
@@ -95,6 +107,8 @@ class AgentService:
             model=provider.model,
             events=self._events,
             tool_config=self._settings.tools.to_runtime_config(),
+            approver=self._approver,
+            approval_timeout_seconds=self._settings.policy.approval_timeout_seconds,
         )
 
     # ---- 执行 -------------------------------------------------------------

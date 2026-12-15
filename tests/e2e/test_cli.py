@@ -37,14 +37,24 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "RAR_DEADLINE_SECONDS",
         "RAR_MAX_TOOL_CALLS",
         "RAR_MAX_OUTPUT_BYTES",
+        "RAR_APPROVAL_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
 
 
 def _inject(provider: FakeProvider) -> None:
-    def factory(settings: Settings, workspace: Path, events: InMemoryEventSink) -> AgentService:
+    def factory(
+        settings: Settings,
+        workspace: Path,
+        events: InMemoryEventSink,
+        approver: object = None,
+    ) -> AgentService:
         return AgentService(
-            settings=settings, workspace=workspace, provider=provider, events=events
+            settings=settings,
+            workspace=workspace,
+            provider=provider,
+            events=events,
+            approver=approver,  # type: ignore[arg-type]
         )
 
     cli._service = factory
@@ -206,3 +216,69 @@ def test_command_tool_is_not_offered_without_permission() -> None:
     )
 
     assert "run_command" not in service.tools.names()
+
+
+def test_interactive_approval_accepts_yes(tmp_path: Path) -> None:
+    config = tmp_path / "reliable-agent.toml"
+    config.write_text('[tools]\ncommand_allowlist = ["ls"]\n', encoding="utf-8")
+    _inject(
+        FakeProvider(
+            [
+                tool_step(ToolCall(id="call_ls", name="run_command", arguments={"argv": ["ls"]})),
+                text_step("列完了"),
+            ]
+        )
+    )
+
+    result = runner.invoke(
+        cli.app, ["ask", "列目录", "-w", str(FIXTURE), "--config", str(config)], input="y\n"
+    )
+
+    _restore()
+    assert result.exit_code == 0, result.output
+    assert "需要审批" in result.output
+    assert "列完了" in result.output
+
+
+def test_interactive_approval_denies_on_enter(tmp_path: Path) -> None:
+    config = tmp_path / "reliable-agent.toml"
+    config.write_text('[tools]\ncommand_allowlist = ["ls"]\n', encoding="utf-8")
+    _inject(
+        FakeProvider(
+            [
+                tool_step(ToolCall(id="call_ls", name="run_command", arguments={"argv": ["ls"]})),
+                text_step("好的，不执行"),
+            ]
+        )
+    )
+
+    result = runner.invoke(
+        cli.app, ["ask", "列目录", "-w", str(FIXTURE), "--config", str(config)], input="\n"
+    )
+
+    _restore()
+    assert result.exit_code == 0, result.output
+    assert "好的，不执行" in result.output
+
+
+def test_no_approval_never_prompts(tmp_path: Path) -> None:
+    config = tmp_path / "reliable-agent.toml"
+    config.write_text('[tools]\ncommand_allowlist = ["ls"]\n', encoding="utf-8")
+    _inject(
+        FakeProvider(
+            [
+                tool_step(ToolCall(id="call_ls", name="run_command", arguments={"argv": ["ls"]})),
+                text_step("被拒了"),
+            ]
+        )
+    )
+
+    result = runner.invoke(
+        cli.app,
+        ["ask", "列目录", "-w", str(FIXTURE), "--config", str(config), "--no-approval"],
+    )
+
+    _restore()
+    assert result.exit_code == 0, result.output
+    assert "需要审批" not in result.output
+    assert "被拒了" in result.output

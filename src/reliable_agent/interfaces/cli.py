@@ -14,11 +14,13 @@ from typing import NoReturn
 
 import typer
 
+from reliable_agent.application.approvers import DenyAllApprover, InteractiveApprover
 from reliable_agent.application.event_sinks import InMemoryEventSink
 from reliable_agent.application.services import AgentService, format_event
 from reliable_agent.benchmarks.case import load_case
 from reliable_agent.benchmarks.runner import run_case
 from reliable_agent.config import ConfigError, Settings
+from reliable_agent.domain.protocols import ApprovalProvider
 from reliable_agent.domain.state import RunLimits, RunResult, RunTermination
 
 app = typer.Typer(
@@ -40,9 +42,14 @@ def _load_settings(config: Path | None) -> Settings:
         _fail(f"配置错误：{exc}")
 
 
-def _service(settings: Settings, workspace: Path, events: InMemoryEventSink) -> AgentService:
+def _service(
+    settings: Settings,
+    workspace: Path,
+    events: InMemoryEventSink,
+    approver: ApprovalProvider | None = None,
+) -> AgentService:
     """可替换的装配点：测试在这里注入 FakeProvider。"""
-    return AgentService(settings=settings, workspace=workspace, events=events)
+    return AgentService(settings=settings, workspace=workspace, events=events, approver=approver)
 
 
 async def _ask_once(service: AgentService, question: str, limits: RunLimits) -> RunResult:
@@ -59,9 +66,20 @@ def ask(
     config: Path | None = typer.Option(None, "--config", help="配置文件路径"),
     max_steps: int | None = typer.Option(None, "--max-steps", min=1, help="覆盖最大步数"),
     show_events: bool = typer.Option(False, "--show-events", help="打印事件时间线"),
+    no_approval: bool = typer.Option(
+        False,
+        "--no-approval",
+        help="不进入交互审批：中风险工具一律按拒绝处理（非交互环境用）",
+    ),
+    approval_timeout: float | None = typer.Option(
+        None, "--approval-timeout", min=0.1, help="单次审批等待上限（秒），覆盖配置"
+    ),
 ) -> None:
     """用真实模型回答一个问题。"""
     settings = _load_settings(config)
+    if approval_timeout is not None:
+        settings.policy.approval_timeout_seconds = approval_timeout
+    approver: ApprovalProvider = DenyAllApprover() if no_approval else InteractiveApprover()
     limits = settings.limits()
     if max_steps is not None:
         limits = RunLimits(
@@ -72,7 +90,7 @@ def ask(
 
     events = InMemoryEventSink()
     try:
-        service = _service(settings, workspace, events)
+        service = _service(settings, workspace, events, approver)
     except ConfigError as exc:
         _fail(f"配置错误：{exc}")
 

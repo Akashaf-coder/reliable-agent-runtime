@@ -545,7 +545,7 @@ $ uv run pytest -q                    416 passed
 
 ### 4.1 M2 可靠工具执行
 
-**状态：进行中（T1–T3 完成，2026-12-04）**
+**状态：进行中（T1–T4 完成，2026-12-15）**
 
 范围收敛为：真实审批 + 工具执行治理（超时/取消/重试）+ 沙箱接口 + 故障注入。
 **容器沙箱降级为可选 extra**；`Sandbox unavailable` 必须显式失败或按配置降级并写事件。
@@ -556,8 +556,8 @@ $ uv run pytest -q                    416 passed
 | M2-T1 | 审批领域类型与协议 | `ApprovalRequest`、`ApprovalDecision`、`ApprovalProvider`；`ToolContext.approvals` 字段 | ✅ 2026-11-19 |
 | M2-T2 | 策略升级 | MEDIUM/local_write 走审批；grant 命中放行；HIGH/CRITICAL/external_write 不可覆盖 | ✅ 2026-11-19 |
 | M2-T3 | 循环审批流程 | 三段式、`WAITING_APPROVAL` 进出、三类事件、超时与取消、多调用串行 | ✅ 2026-12-04 |
-| M2-T4 | CLI 审批交互 | `InteractiveApprover`（y/N）、`--no-approval` | ⬜ 下一个 |
-| M2-T5 | 工具执行治理 | 基类级超时、外部取消的进程清理、有限重试（仅 retryable + 无副作用） | T1 |
+| M2-T4 | CLI 审批交互 | `InteractiveApprover`（y/N）、`--no-approval` | ✅ 2026-12-15 |
+| M2-T5 | 工具执行治理 | 基类级超时、外部取消的进程清理、有限重试（仅 retryable + 无副作用） | ⬜ 下一个 |
 | M2-T6 | 沙箱接口与显式降级 | `Sandbox` 协议、`UnavailableSandbox`、`PolicyContext.sandbox_available` 真实探测 | T2 |
 | M2-T7 | 故障注入、文档与回写 | `tests/failure_injection/`、`docs/security.md`、规范 v0.3 | 全部 |
 
@@ -624,6 +624,30 @@ $ uv run pytest -q               466 passed
 - **取消**：等待中被取消 → `CancelledError` 继续向上传播，状态落 `CANCELLED`，租约释放。
 - **审计不含参数原文**：事件只有 `digest_prefix`；测试用 `top-secret-value` 做哨兵，断言它不出现在任何审批事件里。
 
+**M2-T4 已交付（2026-12-15）**
+
+| 文件 | 改动 |
+|---|---|
+| `application/approvers.py` | `InteractiveApprover`：提示写 stderr，`y`/`yes` 批准，其余（含空输入与 EOF）拒绝 |
+| `interfaces/cli.py` | `--no-approval`（`DenyAllApprover`）、`--approval-timeout`；默认装配交互式审批 |
+| `config.py` | `[policy] approval_timeout_seconds`（默认 300、`RAR_APPROVAL_TIMEOUT_SECONDS` 可覆盖） |
+| `application/services.py` | 审批人注入循环；中风险工具在"有审批人"时也注册，可逐次确认 |
+| 测试 | `tests/unit/test_approvers.py` + CLI e2e 3 条 + 配置 3 条 |
+
+```text
+$ uv run pytest -q               482 passed
+```
+
+关键点：
+
+- **先提示再读输入**：提示写 stderr，读输入在后台线程里做，避免阻塞事件循环；
+  测试断言"读输入时提示已经写出"，防止用户以为程序卡住。
+- **默认拒绝**：空回车、`n`、`maybe`、EOF 一律拒绝；只有 `y`/`yes` 才放行。
+- **中风险工具可审批**：不再要求 `allowed_medium_tools` 预批准才能注册 `run_command`——
+  只要有审批人（CLI 默认交互式），它就会被暴露并在调用时逐次确认。
+  配置校验里"设置了 `command_allowlist` 必须同时在预批准列表"的限制随之移除（旧测试已更新）。
+- **`--no-approval`**：非交互环境用 `DenyAllApprover`，调用直接得到 denied，不弹提示。
+
 **各工单的验收要点**
 
 - **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
@@ -679,8 +703,8 @@ $ uv run pytest -q               466 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1 完成，M2-T1–T3 完成（2026-12-04）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-466 个测试。下一步是 M2-T4（CLI 交互式审批），之后 T5/T6 可并行。
+当前进度：**M1 完成，M2-T1–T4 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+482 个测试。下一步是 M2-T5（工具执行治理），T6（沙箱接口）可并行。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -697,7 +721,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 12. ~~M2-T1（审批领域类型与协议）~~ → 已完成，证据见 §4.1。
 13. ~~M2-T2（策略升级）~~ → 已完成，证据见 §4.1。
 14. ~~M2-T3（循环审批流程）~~ → 已完成，证据见 §4.1。
-15. **下一步：M2-T4（CLI 交互式审批）**；T5/T6 可并行。
+15. ~~M2-T4（CLI 交互式审批）~~ → 已完成，证据见 §4.1。
+16. **下一步：M2-T5（工具执行治理）**；T6 可并行。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

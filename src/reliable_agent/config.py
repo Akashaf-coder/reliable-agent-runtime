@@ -13,9 +13,9 @@ import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Final, Self
+from typing import Any, Final
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from reliable_agent.domain.context import ToolRuntimeConfig
 from reliable_agent.domain.state import RunLimits
@@ -30,6 +30,7 @@ _ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     "RAR_DEADLINE_SECONDS": ("runtime", "deadline_seconds"),
     "RAR_MAX_TOOL_CALLS": ("runtime", "max_tool_calls"),
     "RAR_MAX_OUTPUT_BYTES": ("tools", "max_output_bytes"),
+    "RAR_APPROVAL_TIMEOUT_SECONDS": ("policy", "approval_timeout_seconds"),
 }
 _API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
 
@@ -70,6 +71,8 @@ class PolicySettings(BaseModel):
 
     # 规范 §8.1：Medium 风险可按项目配置允许。默认空集 = 一律 fail-closed。
     allowed_medium_tools: list[str] = Field(default_factory=list)
+    # 单次审批等待上限（ADR-0006 §5）；超时按拒绝处理。
+    approval_timeout_seconds: float = Field(default=300.0, gt=0)
 
 
 class ToolSettings(BaseModel):
@@ -96,15 +99,6 @@ class Settings(BaseModel):
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     tools: ToolSettings = Field(default_factory=ToolSettings)
     policy: PolicySettings = Field(default_factory=PolicySettings)
-
-    @model_validator(mode="after")
-    def _consistent_command_config(self) -> Self:
-        if self.tools.command_allowlist and "run_command" not in (self.policy.allowed_medium_tools):
-            raise ValueError(
-                "配置了 tools.command_allowlist，但 policy.allowed_medium_tools 未包含 "
-                "run_command：命令工具不会被注册"
-            )
-        return self
 
     # ---- 加载 -------------------------------------------------------------
 
@@ -194,7 +188,7 @@ def _coerce(raw: str, field: str) -> Any:
             return int(raw)
         except ValueError as exc:
             raise ConfigError(f"需要整数，收到 {raw!r}", field=field) from exc
-    if field in {"deadline_seconds", "timeout_seconds"}:
+    if field in {"deadline_seconds", "timeout_seconds", "approval_timeout_seconds"}:
         try:
             return float(raw)
         except ValueError as exc:

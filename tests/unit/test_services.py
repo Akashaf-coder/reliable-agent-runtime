@@ -33,6 +33,19 @@ def test_run_command_is_hidden_by_default(tmp_path: Path) -> None:
     assert set(service.tools.names()) == {"read_file", "search_text"}
 
 
+def test_run_command_appears_when_approver_is_available(tmp_path: Path) -> None:
+    from reliable_agent.application.approvers import ScriptedApprover
+
+    service = AgentService(
+        settings=_settings(),
+        workspace=tmp_path,
+        provider=FakeProvider([]),
+        approver=ScriptedApprover(),
+    )
+
+    assert "run_command" in service.tools
+
+
 def test_run_command_appears_when_allowed(tmp_path: Path) -> None:
     service = _service(tmp_path, _settings(allowed=["run_command"], command_allowlist=["ls"]))
 
