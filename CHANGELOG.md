@@ -22,6 +22,7 @@
 - 故障注入测试（审批前/中/后）与 `docs/security.md`（威胁模型、控制、11 条已知限制）。
 - M3 设计定稿：ADR-0007（预算、artifact、结构化摘要、保守降级、上下文分层）。
 - M3-T1：`ContextBudget` / `PreparedContext` / `TokenEstimator` 类型，`heuristic-v1` 估算器，`[context]` 配置。
+- M3-T2：内容寻址 artifact 存储（`FileArtifactStore` / `InMemoryArtifactStore`）。
 
 ### 计划中
 

@@ -24,6 +24,7 @@ from reliable_agent.domain.context_engine import (
     TokenEstimator,
 )
 from reliable_agent.domain.errors import (
+    ArtifactNotFoundError,
     DomainError,
     DomainValidationError,
     ErrorCode,
@@ -66,6 +67,7 @@ __all__ = [
     "Approval",
     "ApprovalDecision",
     "ApprovalRequest",
+    "ArtifactNotFoundError",
     "CancelToken",
     "ContextBudget",
     "ContextEngine",

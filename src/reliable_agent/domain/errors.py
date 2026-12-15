@@ -64,6 +64,14 @@ class DomainValidationError(DomainError, ValueError):
     """构造期校验失败。同时继承 ValueError，调用方可按惯例捕获。"""
 
 
+class ArtifactNotFoundError(DomainError):
+    """引用的 artifact 不存在（引用格式合法，但存储里没有内容）。"""
+
+    def __init__(self, ref: str) -> None:
+        self.ref = ref
+        super().__init__(f"artifact 不存在: {ref}")
+
+
 class ProviderError(DomainError):
     """模型供应商调用失败。
 

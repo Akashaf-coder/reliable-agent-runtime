@@ -739,6 +739,29 @@ $ uv run pytest -q               541 passed
 - `estimator_manifest()` 固定输出 `{"estimator": "heuristic-v1", "is_estimate": true}`，
   后续 manifest 直接复用它，避免各处手写估算器字段。
 
+**M3-T2 已交付（2026-12-15）**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/errors.py` | `ArtifactNotFoundError`（引用合法但内容缺失） |
+| `infrastructure/artifacts/refs.py` | `artifact:<sha256>` 格式化与解析；只接受 64 位小写十六进制 |
+| `infrastructure/artifacts/store.py` | `FileArtifactStore`：内容寻址、幂等写入、临时文件 + `os.replace` 原子落盘 |
+| `infrastructure/artifacts/memory.py` | `InMemoryArtifactStore`（测试与短生命周期演示） |
+| 测试 | `tests/unit/test_artifacts.py` 18 条 |
+
+```text
+$ uv run pytest -q               559 passed
+```
+
+关键点：
+
+- **引用本身不是路径**：`parse_artifact_ref` 只接受 `artifact:` + 64 位小写十六进制，
+  因此 `artifact:../../etc/passwd` 这类输入在解析阶段就被拒绝，`get` 不会碰磁盘。
+- **内容寻址**：相同内容得到相同引用，重复写入幂等；文件写在 `<root>/<sha256>`。
+- **原子写入**：临时文件写完 `fsync` 后 `os.replace`，读者看不到半截文件；失败会清理临时文件。
+- **两个实现同一协议**：`FileArtifactStore` 与 `InMemoryArtifactStore` 都通过 `ArtifactStore`
+  结构检查；`get` 在内容缺失时抛 `ArtifactNotFoundError`（可诊断，不是 KeyError/FileNotFound）。
+
 **各工单的验收要点**
 
 - **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
@@ -764,7 +787,7 @@ $ uv run pytest -q               541 passed
 
 ### 4.2 M3 Context Engineering
 
-**状态：进行中（T1 完成，2026-12-15）**
+**状态：进行中（T1–T2 完成，2026-12-15）**
 
 按 [ADR-0007](./adr/0007-context-compaction.md)：M3 做预算抽象、工具输出裁剪/artifact 化、
 `AGENTS.md` 根目录加载、确定性结构化摘要、保守降级与 manifest。
@@ -773,8 +796,8 @@ $ uv run pytest -q               541 passed
 | # | 工单 | 核心交付 | 依赖 |
 |---|---|---|---|
 | M3-T1 | Token 估算器与预算配置 | `TokenEstimator` 协议、`heuristic-v1`、`ContextBudget`/`PreparedContext` 类型、`[context]` 配置 | ✅ 2026-12-15 |
-| M3-T2 | Artifact 存储 | `FileArtifactStore`（内容寻址，`<workspace>/.runtime/artifacts/`）、`InMemoryArtifactStore`、`artifact:<sha256>` 引用校验 | ⬜ 下一个 |
-| M3-T3 | 项目指令加载 | `ProjectInstructionsLoader`：只读 workspace 根 `AGENTS.md`，记录来源、sha256 与大小上限 | T1 |
+| M3-T2 | Artifact 存储 | `FileArtifactStore`（内容寻址，`<workspace>/.runtime/artifacts/`）、`InMemoryArtifactStore`、`artifact:<sha256>` 引用校验 | ✅ 2026-12-15 |
+| M3-T3 | 项目指令加载 | `ProjectInstructionsLoader`：只读 workspace 根 `AGENTS.md`，记录来源、sha256 与大小上限 | ⬜ 下一个 |
 | M3-T4 | ContextEngine 与循环接入 | `DefaultContextEngine.prepare`、工具输出裁剪到 artifact、预算估算含 schema/system、循环每步调用并写 `context.compacted` | T1、T2、T3 |
 | M3-T5 | 结构化摘要与保守降级 | `Summarizer` 协议、`DeterministicSummarizer`、锚点保留、degraded fallback、`ContextBudgetExceeded` | T4 |
 | M3-T6 | 长上下文 benchmark、规范 v0.4、关闭 M3 | 超长会话 case、信息保留断言、规范回写与退出条件对照 | 全部 |
@@ -827,8 +850,8 @@ $ uv run pytest -q               541 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1、M2 完成，M3-T1 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-541 个测试。下一步是 M3-T2（Artifact 存储）。
+当前进度：**M1、M2 完成，M3-T1/T2 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+559 个测试。下一步是 M3-T3（项目指令加载）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -851,7 +874,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 18. ~~M2-T7（故障注入、文档与规范回写 v0.3）~~ → 已完成，M2 关闭，证据见 §4.1。
 19. ~~M3 规划~~ → ADR-0007 已定稿，工单见 §4.2。
 20. ~~M3-T1（Token 估算器与预算配置）~~ → 已完成，证据见 §4.2。
-21. **下一步：M3-T2（Artifact 存储）**。
+21. ~~M3-T2（Artifact 存储）~~ → 已完成，证据见 §4.2。
+22. **下一步：M3-T3（项目指令加载）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。
