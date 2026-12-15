@@ -19,6 +19,7 @@
   `run_command` 在外部取消时也会清理整个进程组。
 - 沙箱接口：`Sandbox` 协议、`UnavailableSandbox`；`PolicyContext.sandbox_available` 使用真实探测；
   `[sandbox] required = true` 且不可用时装配阶段显式失败。
+- 故障注入测试（审批前/中/后）与 `docs/security.md`（威胁模型、控制、11 条已知限制）。
 
 ### 计划中
 

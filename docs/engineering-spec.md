@@ -1,7 +1,7 @@
 # Reliable Agent Runtime 工程规范
 
 > 用途：作为产品需求、技术设计、Coding Agent 工作约定和里程碑验收的单一事实来源（SSOT）。  
-> 状态：Draft v0.2（2026-11-16，M1 完成后按 ADR 与实现回写）  
+> 状态：Draft v0.3（2026-12-15，M2 完成后按 ADR 与实现回写）  
 > 适用对象：项目维护者、贡献者、AI Coding Agent  
 > 实现语言：Python  
 > 更新规则：接口、范围或关键技术决策发生变化时，先更新本文或新增 ADR，再修改实现。
@@ -10,6 +10,7 @@
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| v0.3 | 2026-12-15 | M2 回写：审批协议（ADR-0006）、策略固定判定顺序、工具执行治理（超时/有限重试/取消清理）、沙箱接口与显式降级、安全文档 |
 | v0.2 | 2026-11-16 | 按 ADR-0001…0005 与 M1 实现回写：Protocol 归属、Persistence 事务、`unknown_outcome`、租约键与 fencing、`LIMIT_REACHED` 终态、流式延后、Pydantic 单一来源、命令工具边界 |
 | v0.1 | 2026-11-11 | 初稿 |
 
@@ -233,6 +234,13 @@ CREATED -> RUNNING -> WAITING_APPROVAL | COMPLETED | LIMIT_REACHED | FAILED | CA
   不排队、不静默降级（ADR-0004）。
 - 一条 assistant 工具调用必须对应一条带相同 `tool_call_id` 的工具结果。
 - 等待审批不是失败；恢复后继续原调用，不新建语义不同的调用。
+- **审批是循环里的独立阶段**（ADR-0006 §1）：Policy 只返回 `require_approval`；循环负责
+  `WAITING_APPROVAL` 进出、请求审批人、写 `tool.approval_requested/approved/denied` 事件，
+  批准后把授权通过 `ToolContext.approvals` 交给注册表复核并执行**一次**。被拒是正常结果，
+  循环继续，模型收到 `denied` 的结构化结果。
+- 异常路径一律 fail-closed：没有审批人、等待超时、审批人自身抛异常都转成 `denied`
+  （`reason` 分别为 `no_approver` / `approval_timeout` / `approver_error`）。
+- 审批等待计入运行 deadline 但不计入 `max_steps`；等待期间响应取消。
 - 取消应尽快向 Provider 和 Tool 执行器传播。
 - 不包含供应商专有消息解析和具体工具实现。
 
@@ -354,6 +362,23 @@ class Policy(Protocol):
 - Policy 只决策，不自行执行工具。
 - 用户批准须绑定 `run_id + tool_call_id + 参数摘要 + 作用域`，参数改变后批准失效。
 - 环境强制限制优先于用户批准；批准不能突破容器、文件系统或平台边界。
+
+M2 的固定判定顺序（ADR-0006 §6，不允许调换）：
+
+```text
+1. HIGH / CRITICAL       → deny（任何授权都不覆盖）
+2. external_write        → deny（任何授权都不覆盖）
+3. MEDIUM 或 local_write
+    3a. 有匹配授权        → allow   （APPROVAL_GRANTED）
+    3b. 在配置预批准清单   → allow   （CONFIGURED_MEDIUM_ALLOWED）
+    3c. 其余             → require_approval
+4. LOW 且无副作用         → allow
+```
+
+- 硬拒绝排在任何授权检查之前：用户点了「同意」也越不过第 1、2 条。
+- 授权只对一次调用有效（`scope="once"`）；`has_grant_for` 同时校验 `run_id`、
+  `tool_call_id` 与 `args_digest`。
+- `allowed_medium_tools` 是操作者级**预批准**（对工具持续有效），与逐次人工授权是两回事。
 
 ### 6.7 Persistence
 
@@ -496,6 +521,17 @@ class ToolError:
 - 参数校验、权限拒绝、审批等待和确定性执行失败不得自动重试。
 - 每次尝试单独追踪，但共享逻辑调用 ID。
 
+M2 的工具侧实现（`DeclaredTool` 基类，`[tools]` 配置）：
+
+- 只有 `side_effect=none` 的工具才会被自动重试；有副作用的调用绝不重试
+  （M2 还没有幂等键机制）。
+- 只有 `error.retryable=true` 的结果才重试；超时（`status=timeout`）默认不可重试。
+- `max_retries` 默认 1、上限 5；指数退避 `retry_backoff_seconds × 2^(n-1)`；
+  每次重试前检查取消令牌。
+- 基类统一施加超时：取 `default_timeout_seconds` 与运行剩余 deadline 的较小值；
+  外层 `task.cancel` 继续以 `CancelledError` 传播，不被当作超时。
+- 结果 `metadata.attempts` 记录实际尝试次数（仅重试时出现）。
+
 ## 8. 权限与安全
 
 ### 8.1 风险分层
@@ -509,19 +545,22 @@ class ToolError:
 
 风险由“工具类型 + 实际参数 + 当前作用域”共同决定，不能只看工具名。
 
-Medium 的“按项目配置允许”在 M1 的落地方式（ADR-0004 之后的第一版）：
+Medium 的两种处置在 M2 都已落地：
 
 ```toml
 [policy]
-allowed_medium_tools = ["run_command"]   # 默认空集 = 一律 fail-closed
+allowed_medium_tools = ["run_command"]        # 预批准（持续有效）；默认空集
+approval_timeout_seconds = 300                 # 单次审批等待上限，超时按拒绝
 [tools]
 command_allowlist = ["ls", "cat", "wc"]
 ```
 
-- 只有被显式列出的中风险工具才会放行，且**只有被显式列出时才注册**，避免给模型暴露
-  “调了也会被拒”的工具。
-- 这不是审批：没有运行时人工确认，也没有绑定 `args_digest` 的授权记录。M2 用真正的审批替换它，
-  且配置通道可以保留为“预批准”或直接删除。
+- **逐次审批**（默认）：有审批人（CLI 默认交互式）时，中风险工具会被注册，调用时逐次确认；
+  没有审批人时一律 fail-closed，且中风险工具不注册。
+- **预批准**（`allowed_medium_tools`）：被显式列出的中风险工具无需逐次确认；
+  它不能覆盖 HIGH/CRITICAL/external_write 的硬拒绝。
+- 两者的区别是决策粒度：预批准对工具持续有效，人工授权只对一次调用且绑定参数摘要
+  （ADR-0006 §3）。
 
 ### 8.2 文件系统
 
@@ -547,6 +586,9 @@ M1 的落地形态（`run_command`，Medium + local_write）：
 - 超时用 `killpg` 杀整个进程组（`start_new_session=True`），避免孙进程遗留。
 - 子进程只继承白名单环境变量（`PATH`、`HOME`、`LANG`、`LC_ALL`、`TERM`、`TMPDIR`）。
 - 非零退出码映射为 `execution_failed`，并把有界输出放进 `error.details` 供模型自我修正。
+- 任何提前退出（基类超时、`task.cancel`）都清理整个进程组，不只是自身超时分支。
+- 沙箱：`Sandbox` 协议 + `probe()`；`[sandbox] required = true` 且不可用时装配阶段显式失败，
+  不伪装已隔离。M2 只提供接口与探测，容器适配器是可选 extra。
 
 ### 8.4 网络与秘密
 
@@ -693,7 +735,7 @@ reliable-agent-runtime/
 │   ├── architecture.md
 │   ├── benchmarks.md
 │   ├── plan.md
-│   ├── security.md          # M2 交付
+│   ├── security.md          # 威胁模型与控制（M2 交付）
 │   └── adr/
 │       ├── 0000-template.md
 │       ├── 0001-core-boundaries.md
@@ -734,7 +776,7 @@ reliable-agent-runtime/
 │   │   │   └── command.py
 │   │   ├── persistence/           # M4
 │   │   ├── tracing/               # M4
-│   │   └── sandbox/               # M2（可选 extra）
+│   │   └── sandbox/               # 协议与 UnavailableSandbox（M2）；容器适配器为可选 extra
 │   ├── benchmarks/
 │   │   ├── case.py
 │   │   └── runner.py
@@ -747,7 +789,7 @@ reliable-agent-runtime/
 │   ├── integration/
 │   ├── e2e/
 │   ├── fixtures/
-│   └── failure_injection/         # M2/M4
+│   └── failure_injection/         # 审批故障注入（M2）+ 崩溃注入（M4）
 ├── benchmarks/
 │   ├── cases/
 │   └── baselines/                 # 首次基线后
@@ -1115,6 +1157,7 @@ Coding Agent 必须：
 | [0003](adr/0003-provider-and-validation.md) | Provider 选型、Pydantic 单一来源、流式延后、token 估算 | §6.1、§7.1、§11.1 |
 | [0004](adr/0004-conversation-concurrency.md) | 会话并发：一会话一活跃 run、租约键、fencing | §6.2、§6.7 |
 | [0005](adr/0005-run-termination.md) | 终止原因与 `LIMIT_REACHED` 终态 | §6.2、§7.2、§10.2 |
+| [0006](adr/0006-approval-protocol.md) | 审批协议：三段式、授权绑定、硬拒绝不可覆盖、超时与取消 | §6.2、§6.6、§8.1 |
 
 ADR 记录决策，不替代实现文档。改变已接受的决策时新增 ADR，并在双方标注取代关系。
 
