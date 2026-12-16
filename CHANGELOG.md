@@ -30,6 +30,7 @@
 - M4 设计定稿：ADR-0008（SQLite schema v1 与迁移、holder 显式 fencing 的 Persistence v0.5、loop checkpoint、resume/未知副作用分类、脱敏查看器、崩溃点故障注入矩阵）。
 - M4-T1：`Persistence` 协议 v0.5、`ClaimOutcome`/`ClaimResult`、持久化错误类型（`VersionConflict`/`SchemaVersionError`/`PersistentStateError`）。
 - M4-T2：SQLite schema v1（8 表 + 索引）、`schema_migrations` 向前迁移、`SchemaVersionError` 版本拒绝、WAL/foreign_keys/busy_timeout、迁移失败回滚。
+- M4-T3：`SqlitePersistence` 核心（原子 commit + 版本冲突 + 租约 fencing、load、append_events、租约底层读写）。
 
 ### 计划中
 

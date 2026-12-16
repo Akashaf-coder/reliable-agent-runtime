@@ -234,7 +234,7 @@ for label, colors in items:
 
 draw.text(
     (80, legend_y + 44),
-    "当前 651 个测试通过；M1–M3 完成，M4-T1/T2 完成（Persistence 协议 v0.5、SQLite schema v1 与迁移）。",
+    "当前 664 个测试通过；M1–M3 完成，M4-T1–T3 完成（Persistence 协议、schema v1、SqlitePersistence 核心）。",
     fill=MUTED,
     font=box_sub_font,
 )

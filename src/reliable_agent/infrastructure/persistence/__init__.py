@@ -10,6 +10,7 @@ from reliable_agent.infrastructure.persistence.schema import (
     SCHEMA_VERSION,
     Migration,
 )
+from reliable_agent.infrastructure.persistence.sqlite import SqlitePersistence
 
 __all__ = [
     "BUSY_TIMEOUT_MS",
@@ -17,5 +18,6 @@ __all__ = [
     "SCHEMA_VERSION",
     "Migration",
     "SqliteDatabase",
+    "SqlitePersistence",
     "apply_migrations",
 ]

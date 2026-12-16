@@ -110,7 +110,7 @@
 | 2 | `run_command` 的参数守卫只能拒绝绝对路径与 `..` | 工作区内指向外部的**符号链接**仍可能被读到 | 容器/路径解析加强（后续里程碑） |
 | 3 | 敏感文件规则固定在代码里 | 无法按项目增删 | 后续做成配置 |
 | 4 | **审批只在进程内** | 进程退出即丢失审批与待办调用，不能恢复 | M4 进行中（T1–T2 完成，尚无 loop 持久化/恢复） |
-| 5 | 无持久化接入 | 会话/事件仍只在内存；SQLite schema 与迁移已就绪，尚未接入 loop/resume | M4（T3 起） |
+| 5 | 无持久化接入 | 会话/事件仍只在内存；SQLite schema、迁移与 `SqlitePersistence` 核心已就绪，尚未接入 loop/resume | M4（T5 起） |
 | 6 | 流式未实现 | `stream()` 抛 `NotImplementedError` | 后续 ADR |
 | 7 | M3 已实现预算/裁剪/确定性摘要；模型总结式压缩与确定性裁剪阶段未实现 | 预算不足时走降级或显式失败 | ADR-0007 已知限制（后续） |
 | 8 | 单进程、单活跃 run | 同一会话第二个 run 直接拒绝 | 设计如此（ADR-0004） |
@@ -147,5 +147,5 @@ uv run pytest tests/failure_injection
   必须同时处理 `-wal` / `-shm`（WAL 模式下未 checkpoint 的数据在 `-wal` 中）。
 - 打开时如果数据库 `schema_migrations` 版本高于当前代码支持版本，抛 `SchemaVersionError`
   并拒绝加载，不要用更高版本的数据库驱动旧代码。
-- 当前只交付了 schema 与迁移执行器；`SqlitePersistence`、loop checkpoint、resume、脱敏查看器
-  在后续工单实现（ADR-0008 §4–§6）。
+- 已交付 schema/迁移执行器与 `SqlitePersistence` 核心（load/commit/append_events、租约底层读写与 fencing）；
+  tool claim/complete、loop checkpoint、resume、脱敏查看器在后续工单实现（ADR-0008 §4–§6）。
