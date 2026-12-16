@@ -1,7 +1,7 @@
 # Reliable Agent Runtime 工程规范
 
 > 用途：作为产品需求、技术设计、Coding Agent 工作约定和里程碑验收的单一事实来源（SSOT）。  
-> 状态：Draft v0.3（2026-12-15，M2 完成后按 ADR 与实现回写）  
+> 状态：Draft v0.4（2026-12-16，M3 完成后按 ADR 与实现回写）  
 > 适用对象：项目维护者、贡献者、AI Coding Agent  
 > 实现语言：Python  
 > 更新规则：接口、范围或关键技术决策发生变化时，先更新本文或新增 ADR，再修改实现。
@@ -10,6 +10,7 @@
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| v0.4 | 2026-12-16 | M3 回写（ADR-0007）：token 估算器与预算、artifact 存储与引用、根 `AGENTS.md` 加载、`DefaultContextEngine`、确定性结构化摘要、锚点与保守降级、长上下文 benchmark |
 | v0.3 | 2026-12-15 | M2 回写：审批协议（ADR-0006）、策略固定判定顺序、工具执行治理（超时/有限重试/取消清理）、沙箱接口与显式降级、安全文档 |
 | v0.2 | 2026-11-16 | 按 ADR-0001…0005 与 M1 实现回写：Protocol 归属、Persistence 事务、`unknown_outcome`、租约键与 fencing、`LIMIT_REACHED` 终态、流式延后、Pydantic 单一来源、命令工具边界 |
 | v0.1 | 2026-11-11 | 初稿 |
@@ -337,6 +338,18 @@ class ContextEngine(Protocol):
 - token 估算器可替换；无法获得精确计数时明确标记为估算。
 - 压缩失败不得静默丢失消息，应返回显式错误或使用已配置的保守降级策略。
 
+M3 实现（ADR-0007）：
+
+- `ContextBudget.available_input_tokens = max_input_tokens - reserved_output_tokens - safety_margin_tokens`，
+  必须为正；`PreparedContext.messages` 归一为 tuple，`manifest` 浅冻结。
+- `DefaultContextEngine.prepare()` 是**纯函数**：不改 `state.messages`、不写事件；压缩时由循环写
+  `context.compacted`，attributes 只含 manifest（不含原文）。
+- manifest 必含 `estimator`/`is_estimate`、`strategy`（`none` / `trim_tool_outputs` / `structured_summary` /
+  `conservative_fallback`）、预算与 `before_tokens`/`after_tokens`、`pruned`、`summary`（版本、摘要的
+  消息 id、保留的消息 id、数量）、`omitted_message_ids`、`degraded` 与 `degradation_reason`。
+- 工具 schema、runtime/项目指令、`run_state` 消息与会话消息全部计入输入估算；估算器可替换，
+  默认 `heuristic-v1`。
+
 ### 6.6 Policy
 
 职责：根据工具、参数、执行环境和用户授权作出允许、拒绝或待审批决策。
@@ -652,6 +665,29 @@ M1 的落地形态（`run_command`，Medium + local_write）：
 - 原始事件/Artifact 可在保留策略允许时追溯，摘要不替代审计日志。
 - compaction 后运行应可继续，并通过“压缩前后任务状态一致性”测试。
 
+### 9.6 M3 实现要点（ADR-0007）
+
+- **估算器**：`heuristic-v1` = `ceil(ascii 字符/4 + 非 ascii 字符/1.5)`，每条消息另加 4 token 固定开销；
+  manifest 标记 `is_estimate=true`。
+- **项目指令**：只从 workspace 根的受信路径加载 `AGENTS.md`；记录 `source`/`sha256`/`size_bytes`；
+  缺失返回 None；越界符号链接、目录、超过大小上限、非 UTF-8 显式报错（不静默截断）。
+  **嵌套 `AGENTS.md` 不在 M3 范围**。
+- **Artifact**：内容寻址，引用 `artifact:<sha256>`（64 位小写十六进制，引用本身不是路径）；
+  文件实现写在 `<workspace>/.runtime/artifacts/`，原子写入；缺失内容抛 `ArtifactNotFoundError`。
+- **裁剪**：单条工具消息估算超过 `max_tool_output_tokens` 即裁剪；整体超预算时按估算从大到小裁剪
+  剩余工具消息；裁剪后的消息保首尾片段 + artifact 引用 + metadata `pruned`/`artifact_ref`。
+- **锚点**（不可丢弃）：leading system 指令、最后一条 user 消息、未完成的 assistant 工具调用及其后续、
+  最近一条工具错误所在组、最近窗口 `keep_recent_messages`（按整组选，不拆工具调用对）；
+  `facts` 与 `pending_approval` 经 `run_state` system 消息注入。
+- **摘要**：`Summarizer` 协议可替换；M3 默认 `DeterministicSummarizer`（`structured-v1`），只从消息、
+  `state.facts`、工具调用参数与错误结果提取，不编造；摘要以 `role=system` 合成消息插入
+  （metadata `kind=compaction_summary`、`summary_version`）。
+- **保守降级**：摘要异常/类型不对 → `degraded=true` 与 `degradation_reason`，保留锚点与尽可能新的
+  完整消息；摘要有效但仍超预算同样降级（`still_over_budget_after_summary`）；被省略的消息 id 写入
+  `omitted_message_ids`；连锚点都放不下时抛 `ContextBudgetExceeded`（显式失败）。
+- **不在 M3**：模型总结式压缩、确定性裁剪阶段（§9.4 第 2 阶段）、嵌套 `AGENTS.md`、
+  周期性与用户显式触发的压缩。
+
 ## 10. Checkpoint 与 Resume
 
 ### 10.1 保存时机
@@ -742,10 +778,13 @@ reliable-agent-runtime/
 │       ├── 0002-persistence-and-resume.md
 │       ├── 0003-provider-and-validation.md
 │       ├── 0004-conversation-concurrency.md
-│       └── 0005-run-termination.md
+│       ├── 0005-run-termination.md
+│       ├── 0006-approval-protocol.md
+│       └── 0007-context-compaction.md
 ├── src/reliable_agent/
 │   ├── domain/              # 实体、状态机、错误、事件、Protocol（仅标准库）
 │   │   ├── context.py
+│   │   ├── context_engine.py
 │   │   ├── digest.py
 │   │   ├── errors.py
 │   │   ├── events.py
@@ -762,8 +801,11 @@ reliable-agent-runtime/
 │   │   ├── event_sinks.py
 │   │   ├── policy.py
 │   │   ├── services.py
+│   │   ├── summarizer.py
+│   │   ├── token_estimator.py
 │   │   ├── tool_registry.py
-│   │   └── context_engine.py      # M3
+│   │   ├── approvers.py
+│   │   └── context_engine.py
 │   ├── infrastructure/
 │   │   ├── providers/
 │   │   │   ├── fake.py
@@ -774,6 +816,8 @@ reliable-agent-runtime/
 │   │   │   ├── fs.py
 │   │   │   ├── search.py
 │   │   │   └── command.py
+│   │   ├── artifacts/             # 内容寻址 artifact 存储（M3）
+│   │   ├── instructions.py         # 根 AGENTS.md 加载（M3）
 │   │   ├── persistence/           # M4
 │   │   ├── tracing/               # M4
 │   │   └── sandbox/               # 协议与 UnavailableSandbox（M2）；容器适配器为可选 extra
@@ -975,6 +1019,23 @@ assertions:
 tags: [m1, deterministic]
 ```
 
+M3 起 case 可额外声明：
+
+```yaml
+context:                # 可选，覆盖 [context] 预算（长上下文用例用）
+  max_input_tokens: 1300
+  reserved_output_tokens: 80
+  safety_margin_tokens: 20
+  max_tool_output_tokens: 60
+  keep_recent_messages: 2
+facts:                  # 可选，预置到 state.facts（验证压缩后信息保留）
+  next_step: "补充迁移测试"
+```
+
+新增断言：`compaction_strategy`（期望的压缩策略）、`context_within_budget`（所有压缩结果
+`after_tokens <= available`）、`context_contains`（最终发给模型的上下文包含关键词）、
+`summary_contains`（最终上下文中的 `compaction_summary` 消息包含关键词）。
+
 ### 15.3 任务类别
 
 - 工具选择与参数正确性；
@@ -993,6 +1054,8 @@ tags: [m1, deterministic]
 - 效率：步骤数、工具调用数、墙钟时间；
 - 模型资源：供应商真实 usage 或明确标注的估算；
 - 变异性：真实模型 case 多次运行并报告分布，不只报最好结果。
+- 上下文规模：压缩前后的 token 估算、可用预算、策略、摘要条数与是否降级（M3 benchmark 的
+  `context:` 报告行）；`no_file_changes` 忽略 `.runtime/`（运行时 artifact 不算改文件）。
 
 ### 15.5 基线规则
 
@@ -1158,6 +1221,7 @@ Coding Agent 必须：
 | [0004](adr/0004-conversation-concurrency.md) | 会话并发：一会话一活跃 run、租约键、fencing | §6.2、§6.7 |
 | [0005](adr/0005-run-termination.md) | 终止原因与 `LIMIT_REACHED` 终态 | §6.2、§7.2、§10.2 |
 | [0006](adr/0006-approval-protocol.md) | 审批协议：三段式、授权绑定、硬拒绝不可覆盖、超时与取消 | §6.2、§6.6、§8.1 |
+| [0007](adr/0007-context-compaction.md) | 上下文压缩与记忆模型：预算、artifact、结构化摘要、保守降级 | §6.5、§9 |
 
 ADR 记录决策，不替代实现文档。改变已接受的决策时新增 ADR，并在双方标注取代关系。
 

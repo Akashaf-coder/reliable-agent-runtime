@@ -65,6 +65,10 @@ AssertionType = Literal[
     "tool_output_contains",
     "answer_contains",
     "no_file_changes",
+    "compaction_strategy",
+    "context_within_budget",
+    "context_contains",
+    "summary_contains",
 ]
 
 
@@ -73,6 +77,18 @@ class CaseAssertion(BaseModel):
 
     type: AssertionType
     value: Any = None
+
+
+class CaseContext(BaseModel):
+    """可选的上下文预算覆盖（M3 长上下文用例用）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_input_tokens: int | None = Field(default=None, ge=1)
+    reserved_output_tokens: int | None = Field(default=None, ge=0)
+    safety_margin_tokens: int | None = Field(default=None, ge=0)
+    max_tool_output_tokens: int | None = Field(default=None, ge=1)
+    keep_recent_messages: int | None = Field(default=None, ge=1)
 
 
 class BenchCase(BaseModel):
@@ -87,6 +103,9 @@ class BenchCase(BaseModel):
     script: list[ScriptStep] = Field(min_length=1)
     assertions: list[CaseAssertion] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
+    # M3：上下文预算覆盖与预置 facts（验证压缩后信息保留）。
+    context: CaseContext | None = None
+    facts: dict[str, Any] = Field(default_factory=dict)
 
 
 def load_case(path: Path) -> BenchCase:

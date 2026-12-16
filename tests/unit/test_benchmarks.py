@@ -12,6 +12,7 @@ from reliable_agent.config import Settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SEED_CASE = REPO_ROOT / "benchmarks" / "cases" / "m1_repo_qa.yaml"
+LONG_CONTEXT_CASE = REPO_ROOT / "benchmarks" / "cases" / "m3_long_context.yaml"
 
 
 def _settings() -> Settings:
@@ -92,3 +93,55 @@ async def test_missing_fixture_is_an_error() -> None:
 
     with pytest.raises(ValueError, match="fixture 不存在"):
         await run_case(broken, repo_root=REPO_ROOT, settings=_settings())
+
+
+def test_long_context_case_has_context_overrides_and_facts() -> None:
+    case = load_case(LONG_CONTEXT_CASE)
+
+    assert case.category == "long_context"
+    assert case.context is not None
+    assert case.context.max_input_tokens == 1300
+    assert case.facts["next_step"] == "补充迁移测试"
+    assert len(case.script) == 6
+
+
+async def test_long_context_case_passes_with_structured_summary() -> None:
+    case = load_case(LONG_CONTEXT_CASE)
+
+    report = await run_case(case, repo_root=REPO_ROOT, settings=_settings())
+
+    assert report.passed, report.render()
+    metrics = report.context_metrics
+    assert metrics["strategy"] == "structured_summary"
+    assert metrics["degraded"] is False
+    assert metrics["after_tokens"] <= metrics["available_input_tokens"]
+    assert metrics["before_tokens"] > metrics["after_tokens"]
+    assert metrics["summarized_count"] >= 1
+    rendered = report.render()
+    assert "context:" in rendered
+    assert "strategy=structured_summary" in rendered
+
+
+async def test_long_context_case_fails_when_expected_strategy_is_wrong() -> None:
+    data = load_case(LONG_CONTEXT_CASE).model_dump()
+    data["assertions"] = [
+        {"type": "compaction_strategy", "value": "conservative_fallback"},
+    ]
+    case = BenchCase.model_validate(data)
+
+    report = await run_case(case, repo_root=REPO_ROOT, settings=_settings())
+
+    assert report.passed is False
+    assert "structured_summary" in report.render()
+
+
+def test_snapshot_ignores_runtime_directory(tmp_path: Path) -> None:
+    from reliable_agent.benchmarks.runner import _snapshot
+
+    (tmp_path / "app.py").write_text("x", encoding="utf-8")
+    (tmp_path / ".runtime" / "artifacts").mkdir(parents=True)
+    (tmp_path / ".runtime" / "artifacts" / "abc").write_text("artifact", encoding="utf-8")
+
+    snapshot = _snapshot(tmp_path)
+
+    assert list(snapshot) == ["app.py"]

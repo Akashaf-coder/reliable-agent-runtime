@@ -17,7 +17,7 @@ import hashlib
 import shutil
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +27,7 @@ from reliable_agent.benchmarks.case import AssertionType, BenchCase
 from reliable_agent.config import Settings
 from reliable_agent.domain.events import EventType
 from reliable_agent.domain.ids import new_id
-from reliable_agent.domain.messages import ModelResponse, ToolCall
+from reliable_agent.domain.messages import Message, ModelResponse, ToolCall
 from reliable_agent.domain.state import ConversationState, RunResult
 from reliable_agent.infrastructure.providers.fake import FakeProvider, Step
 
@@ -44,6 +44,8 @@ class CaseReport:
     case_id: str
     checks: tuple[CheckResult, ...]
     result: RunResult
+    # M3：上下文规模与压缩指标（仅发生压缩时非空）
+    context_metrics: dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -60,6 +62,18 @@ class CaseReport:
         for check in self.checks:
             mark = "✓" if check.passed else "✗"
             lines.append(f"  {mark} {check.name}: {check.detail}")
+        if self.context_metrics:
+            metrics = self.context_metrics
+            lines.append(
+                "  context: "
+                f"requests={metrics.get('model_requests')} "
+                f"before_tokens={metrics.get('before_tokens')} "
+                f"after_tokens={metrics.get('after_tokens')} "
+                f"available_tokens={metrics.get('available_input_tokens')} "
+                f"strategy={metrics.get('strategy')} "
+                f"summarized={metrics.get('summarized_count')} "
+                f"degraded={metrics.get('degraded')}"
+            )
         return "\n".join(lines)
 
 
@@ -97,30 +111,69 @@ async def run_case(
         before = _snapshot(workspace)
 
         events = InMemoryEventSink()
+        provider = build_provider(case)
+        case_settings = _apply_case_context(settings or Settings.from_env(environ={}), case)
         service = AgentService(
-            settings=settings or Settings.from_env(environ={}),
+            settings=case_settings,
             workspace=workspace,
-            provider=build_provider(case),
+            provider=provider,
             events=events,
         )
         try:
             state = service.new_conversation()
+            for key, value in case.facts.items():
+                state.record_fact(key, value)
             result = await service.ask(case.prompt, state=state, limits=case.limits.to_run_limits())
         finally:
             await service.aclose()
 
         after = _snapshot(workspace)
-        checks = _evaluate(case, result, state, events, before, after)
+        checks = _evaluate(case, result, state, events, before, after, provider)
+        metrics = _context_metrics(events, provider)
 
-    return CaseReport(case_id=case.id, checks=checks, result=result)
+    return CaseReport(case_id=case.id, checks=checks, result=result, context_metrics=metrics)
+
+
+def _apply_case_context(settings: Settings, case: BenchCase) -> Settings:
+    if case.context is None:
+        return settings
+    data = settings.model_dump()
+    overrides = case.context.model_dump(exclude_none=True)
+    data["context"] = {**data["context"], **overrides}
+    return Settings.model_validate(data)
+
+
+def _context_metrics(events: InMemoryEventSink, provider: FakeProvider) -> dict[str, Any]:
+    compacted = events.of_type(EventType.CONTEXT_COMPACTED)
+    if not compacted:
+        return {}
+    manifest = dict(compacted[-1].attributes)
+    budget = manifest.get("budget")
+    summary = manifest.get("summary")
+    return {
+        "model_requests": len(provider.requests),
+        "strategy": manifest.get("strategy"),
+        "before_tokens": manifest.get("before_tokens"),
+        "after_tokens": manifest.get("after_tokens"),
+        "available_input_tokens": (
+            budget.get("available_input_tokens") if isinstance(budget, dict) else None
+        ),
+        "summarized_count": (summary.get("summarized_count") if isinstance(summary, dict) else 0),
+        "degraded": manifest.get("degraded"),
+    }
 
 
 def _snapshot(root: Path) -> dict[str, str]:
+    """工作区文件指纹。`.runtime/` 是运行时产物（artifact/状态），不算 agent 改了文件。"""
     snapshot: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
-        if path.is_file():
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            snapshot[path.relative_to(root).as_posix()] = digest
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root)
+        if relative.parts and relative.parts[0] == ".runtime":
+            continue
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        snapshot[relative.as_posix()] = digest
     return snapshot
 
 
@@ -131,12 +184,19 @@ def _evaluate(
     events: InMemoryEventSink,
     before: dict[str, str],
     after: dict[str, str],
+    provider: FakeProvider,
 ) -> tuple[CheckResult, ...]:
     tool_names = [
         str(event.attributes.get("tool", "?")) for event in events.of_type(EventType.TOOL_COMPLETED)
     ]
     tool_outputs = [message.content for message in state.messages if message.role == "tool"]
     answer = result.text or ""
+    compacted_manifests = [
+        dict(event.attributes) for event in events.of_type(EventType.CONTEXT_COMPACTED)
+    ]
+    final_messages: Sequence[Message] = (
+        tuple(provider.requests[-1].messages) if provider.requests else ()
+    )
 
     checks: list[CheckResult] = []
 
@@ -161,6 +221,8 @@ def _evaluate(
                 answer,
                 before,
                 after,
+                compacted_manifests,
+                final_messages,
             )
         )
 
@@ -176,6 +238,8 @@ def _check(
     answer: str,
     before: dict[str, str],
     after: dict[str, str],
+    compacted_manifests: Sequence[dict[str, Any]],
+    final_messages: Sequence[Message],
 ) -> CheckResult:
     if kind == "termination_is":
         return CheckResult(
@@ -212,6 +276,69 @@ def _check(
             kind,
             not missing,
             "答案包含全部关键内容" if not missing else f"答案缺少 {missing}",
+        )
+
+    if kind == "compaction_strategy":
+        strategies = [str(m.get("strategy")) for m in compacted_manifests]
+        return CheckResult(
+            kind,
+            any(strategy == str(expected) for strategy in strategies),
+            f"实际 {strategies or ['（无压缩）']}，期望 {expected}",
+        )
+
+    if kind == "context_within_budget":
+        if not compacted_manifests:
+            return CheckResult(kind, False, "没有发生压缩，无法验证上下文预算")
+        violations: list[str] = []
+        for manifest in compacted_manifests:
+            after_tokens = manifest.get("after_tokens")
+            budget = manifest.get("budget")
+            available = budget.get("available_input_tokens") if isinstance(budget, dict) else None
+            if not isinstance(after_tokens, int) or not isinstance(available, int):
+                violations.append("manifest 缺少 token 字段")
+            elif after_tokens > available:
+                violations.append(f"{after_tokens} > {available}")
+        last = compacted_manifests[-1]
+        last_budget = last.get("budget")
+        last_available = (
+            last_budget.get("available_input_tokens") if isinstance(last_budget, dict) else None
+        )
+        detail = (
+            "全部压缩结果在预算内"
+            if not violations
+            else f"超出预算: {violations}（最后一次 after_tokens={last.get('after_tokens')} "
+            f"available={last_available}）"
+        )
+        return CheckResult(kind, not violations, detail)
+
+    if kind == "context_contains":
+        needles = _as_list(expected)
+        missing = [
+            str(needle)
+            for needle in needles
+            if not any(str(needle) in m.content for m in final_messages)
+        ]
+        return CheckResult(
+            kind,
+            not missing,
+            "最终上下文包含全部关键内容" if not missing else f"最终上下文缺少 {missing}",
+        )
+
+    if kind == "summary_contains":
+        needles = _as_list(expected)
+        summary_messages = [
+            m
+            for m in final_messages
+            if m.role == "system" and m.metadata.get("kind") == "compaction_summary"
+        ]
+        if not summary_messages:
+            return CheckResult(kind, False, "最终上下文中没有 compaction_summary 消息")
+        combined = "\n".join(m.content for m in summary_messages)
+        missing = [str(needle) for needle in needles if str(needle) not in combined]
+        return CheckResult(
+            kind,
+            not missing,
+            "摘要包含全部关键事实" if not missing else f"摘要缺少 {missing}",
         )
 
     changed = sorted(path for path, digest in after.items() if before.get(path) != digest)

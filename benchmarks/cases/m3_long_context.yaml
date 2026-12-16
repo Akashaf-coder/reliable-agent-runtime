@@ -1,0 +1,51 @@
+# M3 长上下文用例：小预算下触发裁剪 + 结构化摘要，并验证关键信息保留。
+id: m3_long_context_retention
+category: long_context
+fixture: examples/small_repo
+prompt: "配置的加载顺序是什么？请保留关键决策与下一步。"
+allowed_tools: [read_file]
+limits:
+  max_steps: 10
+  deadline_seconds: 60
+context:
+  max_input_tokens: 1300
+  reserved_output_tokens: 80
+  safety_margin_tokens: 20
+  max_tool_output_tokens: 60
+  keep_recent_messages: 2
+facts:
+  files_changed: ["app/config.py"]
+  decisions: ["保留 config.toml 覆盖默认值的顺序"]
+  open_issues: ["迁移脚本尚未补测试"]
+  next_step: "补充迁移测试"
+script:
+  - tool:
+      name: read_file
+      arguments: {path: data/notes.txt}
+  - tool:
+      name: read_file
+      arguments: {path: app/config.py}
+  - tool:
+      name: read_file
+      arguments: {path: data/notes.txt}
+  - tool:
+      name: read_file
+      arguments: {path: README.md}
+  - tool:
+      name: read_file
+      arguments: {path: data/notes.txt}
+  - text: "配置顺序是默认值 → config.toml → APP_* 环境变量。"
+assertions:
+  - type: termination_is
+    value: final_answer
+  - type: compaction_strategy
+    value: structured_summary
+  - type: context_within_budget
+  - type: context_contains
+    value: ["配置的加载顺序是什么？"]
+  - type: summary_contains
+    value: ["保留 config.toml 覆盖默认值的顺序", "补充迁移测试", "app/config.py"]
+  - type: answer_contains
+    value: ["config.toml"]
+  - type: no_file_changes
+tags: [m3, deterministic, long_context]

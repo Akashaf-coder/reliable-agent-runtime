@@ -26,6 +26,7 @@
 - M3-T3：项目指令加载（workspace 根 `AGENTS.md`、来源/sha256/大小上限、越界符号链接拒绝）。
 - M3-T4：`DefaultContextEngine` 接入循环：分层组装、预算估算含工具 schema、工具输出裁剪到 artifact、`context.compacted` 事件。
 - M3-T5：确定性结构化摘要（`structured-v1`）、锚点与最近窗口保留、保守降级、`omitted_message_ids` 记录、运行状态注入。
+- M3-T6：长上下文 benchmark（`m3_long_context_retention`）、4 类上下文断言与 `context:` 指标行、规范 v0.4。
 
 ### 计划中
 

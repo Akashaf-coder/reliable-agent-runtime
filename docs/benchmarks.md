@@ -36,6 +36,21 @@ assertions:
 tags: [m1, deterministic]
 ```
 
+M3 长上下文用例还可声明 `context`（预算覆盖）与 `facts`（预置到 `state.facts`）：
+
+```yaml
+context:
+  max_input_tokens: 1300
+  reserved_output_tokens: 80
+  safety_margin_tokens: 20
+  max_tool_output_tokens: 60
+  keep_recent_messages: 2
+facts:
+  files_changed: ["app/config.py"]
+  decisions: ["保留 config.toml 覆盖默认值的顺序"]
+  next_step: "补充迁移测试"
+```
+
 `script` 中每一步只能是 `text` / `tool` / `tools` 之一：
 
 | 字段 | 含义 |
@@ -55,7 +70,11 @@ tags: [m1, deterministic]
 | `tool_names` | 字符串列表 | `tool.completed` 事件里的工具名，顺序敏感 |
 | `tool_output_contains` | 字符串或列表 | 任一条 `role=tool` 消息的内容包含全部关键词 |
 | `answer_contains` | 字符串或列表 | 最终答复包含全部关键词 |
-| `no_file_changes` | 无 | 运行前后工作区文件哈希一致 |
+| `no_file_changes` | 无 | 运行前后工作区文件哈希一致（忽略 `.runtime/` 运行时产物） |
+| `compaction_strategy` | 策略名 | 至少一次 `context.compacted` 的 manifest 中 `strategy` 匹配（`trim_tool_outputs` / `structured_summary` / `conservative_fallback`） |
+| `context_within_budget` | 无 | 所有压缩 manifest 的 `after_tokens <= available_input_tokens`，且确实发生过压缩 |
+| `context_contains` | 字符串或列表 | 最终一次模型请求的消息中包含全部关键词 |
+| `summary_contains` | 字符串或列表 | 最终模型请求中的 `compaction_summary` 消息包含全部关键词 |
 
 另有隐式断言：若 case 声明了 `allowed_tools`，实际调用超出该集合会失败
 （`allowed_tools_only`）。
@@ -69,7 +88,15 @@ runner 会把 `fixture` 目录复制到临时目录再执行，因此：
 
 - case 之间互不影响；
 - 不会污染仓库；
-- `no_file_changes` 能真实反映 agent 是否写过文件。
+- `no_file_changes` 能真实反映 agent 是否写过文件（`<workspace>/.runtime/` 下的
+  artifact 等运行时产物不算文件修改）。
+
+## 长上下文用例（M3）
+
+`benchmarks/cases/m3_long_context.yaml`：小预算 + 多次 `read_file` 大文件 + 预置 facts，
+断言 `compaction_strategy=structured_summary`、`context_within_budget`、`context_contains`、
+`summary_contains`。运行输出额外带一行 `context:` 指标（`before_tokens` / `after_tokens` /
+`available_tokens` / `strategy` / `summarized` / `degraded`），报告上下文规模、任务结果与信息保留。
 
 ## 新增一个 case
 

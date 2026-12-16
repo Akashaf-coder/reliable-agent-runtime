@@ -837,6 +837,48 @@ $ uv run pytest -q               618 passed
   `degraded=true`、`degradation_reason`；被省略的消息 id 记录在 `omitted_message_ids`；
   仍有锚点都放不下时抛 `ContextBudgetExceeded`。
 
+**M3-T6 已交付（2026-12-16）**
+
+| 文件 | 内容 |
+|---|---|
+| `benchmarks/case.py` | case 增加可选 `context` 预算覆盖与 `facts` 预置；断言新增 `compaction_strategy`、`context_within_budget`、`context_contains`、`summary_contains` |
+| `benchmarks/runner.py` | 应用 case 预算覆盖、写入 facts、检查压缩策略/预算/摘要保留；报告增加 `context:` 指标行；`no_file_changes` 忽略 `.runtime/` |
+| `benchmarks/cases/m3_long_context.yaml` | 长上下文用例：5 次 read_file（含 2.5KB 日志）+ 预置 facts + 小预算 |
+| `examples/small_repo/data/notes.txt` | 长文本 fixture（40 行日志，约 2.5KB） |
+| `docs/engineering-spec.md` | 回写为 **v0.4**：§6.5 实现要点、§9.6 M3 实现要点、§15 上下文断言与指标、目录树、ADR-0007 索引 |
+| `docs/benchmarks.md` | 新增 context/facts 字段、4 类断言与长上下文用例说明 |
+
+```text
+$ uv run rar run --fixture benchmarks/cases/m3_long_context.yaml
+PASS m3_long_context_retention  (termination=final_answer, steps=6, tool_calls=5)
+  ✓ allowed_tools_only: 使用了 ['read_file', 'read_file', 'read_file', 'read_file', 'read_file']
+  ✓ termination_is: 实际 final_answer，期望 final_answer
+  ✓ compaction_strategy: 实际 ['trim_tool_outputs', 'trim_tool_outputs', 'trim_tool_outputs', 'structured_summary', 'structured_summary']，期望 structured_summary
+  ✓ context_within_budget: 全部压缩结果在预算内
+  ✓ context_contains: 最终上下文包含全部关键内容
+  ✓ summary_contains: 摘要包含全部关键事实
+  ✓ answer_contains: 答案包含全部关键内容
+  ✓ no_file_changes: 工作区未被修改
+  context: requests=6 before_tokens=3061 after_tokens=805 available_tokens=1200 strategy=structured_summary summarized=8 degraded=False
+
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   106 files already formatted
+$ uv run mypy src tests          Success: no issues found in 98 source files
+$ uv run pytest -q               622 passed
+```
+
+**M3 退出条件与证据**
+
+| 规范 §13 的退出条件 | 证据 | 状态 |
+|---|---|---|
+| 人工构造的超长会话可在预算内继续执行 | `m3_long_context_retention` 用例（`before_tokens 3061 → after_tokens 805 ≤ 1200`）；`test_context_engine_summary.py` | ✅ |
+| 压缩后保留当前目标、关键决策、文件变化、未完成调用和下一步 | 用例 `context_contains` + `summary_contains`；`test_unresolved_call_and_latest_error_are_anchored`；`test_structured_summary_is_applied_when_over_budget` | ✅ |
+| 压缩策略可替换，失败有保守降级和可观测事件 | `Summarizer` 协议（默认 `DeterministicSummarizer`）；`test_summarizer_error_falls_back_to_degraded_context`（`degraded=true` + `degradation_reason` + `omitted_message_ids`）；`context.compacted` 事件 | ✅ |
+| benchmark 同时报告上下文规模、任务结果和信息保留情况 | `CaseReport.context_metrics` 与 `context:` 报告行；`summary_contains` 断言 | ✅ |
+
+**M3 已知限制**（详见规范 §9.6 与 ADR-0007）：模型总结式压缩、确定性裁剪阶段、嵌套 `AGENTS.md`、
+周期性/用户显式触发压缩均未实现。
+
 **各工单的验收要点**
 
 - **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
@@ -862,7 +904,7 @@ $ uv run pytest -q               618 passed
 
 ### 4.2 M3 Context Engineering
 
-**状态：进行中（T1–T5 完成，2026-12-16）**
+**状态：✅ M3 完成（T1–T6 于 2026-12-16 关闭）**
 
 按 [ADR-0007](./adr/0007-context-compaction.md)：M3 做预算抽象、工具输出裁剪/artifact 化、
 `AGENTS.md` 根目录加载、确定性结构化摘要、保守降级与 manifest。
@@ -875,7 +917,7 @@ $ uv run pytest -q               618 passed
 | M3-T3 | 项目指令加载 | `ProjectInstructionsLoader`：只读 workspace 根 `AGENTS.md`，记录来源、sha256 与大小上限 | ✅ 2026-12-15 |
 | M3-T4 | ContextEngine 与循环接入 | `DefaultContextEngine.prepare`、工具输出裁剪到 artifact、预算估算含 schema/system、循环每步调用并写 `context.compacted` | ✅ 2026-12-15 |
 | M3-T5 | 结构化摘要与保守降级 | `Summarizer` 协议、`DeterministicSummarizer`、锚点保留、degraded fallback | ✅ 2026-12-16 |
-| M3-T6 | 长上下文 benchmark、规范 v0.4、关闭 M3 | 超长会话 case、信息保留断言、规范回写与退出条件对照 | ⬜ 下一个 |
+| M3-T6 | 长上下文 benchmark、规范 v0.4、关闭 M3 | 超长会话 case、信息保留断言、规范回写与退出条件对照 | ✅ 2026-12-16 |
 
 **各工单的验收要点**
 
@@ -925,8 +967,8 @@ $ uv run pytest -q               618 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1、M2 完成，M3-T1–T5 完成（2026-12-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-618 个测试。下一步是 M3-T6（长上下文 benchmark、规范 v0.4、关闭 M3）。
+当前进度：**M1、M2、M3 完成（2026-12-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+622 个测试，规范 v0.4。下一阶段是 M4（状态恢复与可观测性）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -953,7 +995,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 22. ~~M3-T3（项目指令加载）~~ → 已完成，证据见 §4.2。
 23. ~~M3-T4（ContextEngine 与循环接入）~~ → 已完成，证据见 §4.2。
 24. ~~M3-T5（结构化摘要与保守降级）~~ → 已完成，证据见 §4.2。
-25. **下一步：M3-T6（长上下文 benchmark、规范 v0.4、关闭 M3）**。
+25. ~~M3-T6（长上下文 benchmark、规范 v0.4、关闭 M3）~~ → 已完成，M3 关闭，证据见 §4.2。
+26. **下一步：M4 规划**——SQLite schema/迁移、`commit()` 事务、tool claim 去重、租约与 fencing、resume、tracing、崩溃点故障注入。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

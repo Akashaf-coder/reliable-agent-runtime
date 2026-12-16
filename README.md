@@ -3,9 +3,10 @@
 一个从零实现的轻量、可靠、可扩展的 Agent Runtime，用于理解 Agent Loop、工具执行、
 上下文管理、状态恢复与可观测性。
 
-> **状态：M1、M2 完成，M3 进行中（T1–T5 完成，2026-12-16）**
+> **状态：M1、M2、M3 完成（2026-12-16）**
 > M1 九个工单全部关闭：模型—工具闭环、真实 Provider 适配器、CLI、离线 benchmark、受限命令工具，416 个测试；规范 v0.2。
-> M2 七个工单全部完成：真实审批（交互式/脚本/默认拒绝）、工具超时与有限重试、取消清理进程组、沙箱接口与显式降级、故障注入与 [docs/security.md](docs/security.md)。
+> M2 七个工单全部完成：审批、工具治理、沙箱接口、故障注入与 [docs/security.md](docs/security.md)。
+> M3 六个工单全部完成：`ContextEngine`、token 预算与估算器、artifact 存储、根 `AGENTS.md` 加载、确定性结构化摘要与保守降级、长上下文 benchmark。规范 v0.4。
 > 里程碑与工单见 [docs/plan.md](docs/plan.md)。
 
 ## 文档
