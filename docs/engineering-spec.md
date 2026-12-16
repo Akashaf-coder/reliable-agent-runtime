@@ -1222,6 +1222,7 @@ Coding Agent 必须：
 | [0005](adr/0005-run-termination.md) | 终止原因与 `LIMIT_REACHED` 终态 | §6.2、§7.2、§10.2 |
 | [0006](adr/0006-approval-protocol.md) | 审批协议：三段式、授权绑定、硬拒绝不可覆盖、超时与取消 | §6.2、§6.6、§8.1 |
 | [0007](adr/0007-context-compaction.md) | 上下文压缩与记忆模型：预算、artifact、结构化摘要、保守降级 | §6.5、§9 |
+| [0008](adr/0008-persistence-and-observability.md) | M4 持久化、恢复与可观测性：SQLite schema/迁移、fencing、checkpoint、resume | §6.7、§10、§14 |
 
 ADR 记录决策，不替代实现文档。改变已接受的决策时新增 ADR，并在双方标注取代关系。
 
