@@ -29,6 +29,7 @@
 - M3-T6：长上下文 benchmark（`m3_long_context_retention`）、4 类上下文断言与 `context:` 指标行、规范 v0.4。
 - M4 设计定稿：ADR-0008（SQLite schema v1 与迁移、holder 显式 fencing 的 Persistence v0.5、loop checkpoint、resume/未知副作用分类、脱敏查看器、崩溃点故障注入矩阵）。
 - M4-T1：`Persistence` 协议 v0.5、`ClaimOutcome`/`ClaimResult`、持久化错误类型（`VersionConflict`/`SchemaVersionError`/`PersistentStateError`）。
+- M4-T2：SQLite schema v1（8 表 + 索引）、`schema_migrations` 向前迁移、`SchemaVersionError` 版本拒绝、WAL/foreign_keys/busy_timeout、迁移失败回滚。
 
 ### 计划中
 
