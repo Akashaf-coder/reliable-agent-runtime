@@ -14,6 +14,7 @@ from reliable_agent.application.context_engine import DefaultContextEngine
 from reliable_agent.application.conversation_guard import InMemoryConversationGuard
 from reliable_agent.application.event_sinks import NullEventSink
 from reliable_agent.application.policy import StaticRiskPolicy
+from reliable_agent.application.summarizer import DeterministicSummarizer
 from reliable_agent.application.token_estimator import HeuristicTokenEstimator
 from reliable_agent.application.tool_registry import InMemoryToolRegistry
 from reliable_agent.config import ConfigError, Settings
@@ -75,7 +76,9 @@ class AgentService:
             ),
             artifact_store=FileArtifactStore(self._workspace / ".runtime" / "artifacts"),
             tool_schemas=self._tools.schemas,
+            summarizer=DeterministicSummarizer(),
             max_tool_output_tokens=settings.context.max_tool_output_tokens,
+            keep_recent_messages=settings.context.keep_recent_messages,
         )
 
     # ---- 装配 -------------------------------------------------------------

@@ -809,6 +809,34 @@ $ uv run pytest -q               588 passed
 - **工具输出按两条触发线裁剪**：单条超过 `max_tool_output_tokens` 无论总预算如何都裁剪；
   整体超预算时按估算从大到小裁剪剩余工具消息。
 
+**M3-T5 已交付（2026-12-16）**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/context_engine.py` | `SummaryFields`（8 字段，校验 + 列表归一为 tuple）、`Summarizer` 协议 |
+| `application/summarizer.py` | `DeterministicSummarizer`（`structured-v1`）：只从消息、`state.facts`、工具调用参数与错误结果提取；`render_summary` |
+| `application/context_engine.py` | 裁剪后仍超预算时：锚点 + 最近窗口选区（整组、不拆 tool 调用对）→ 摘要 → 保守降级；manifest 增加 `summary`、`omitted_message_ids`、`degraded`、`degradation_reason` |
+| `application/services.py` | 装配 `DeterministicSummarizer` 与 `keep_recent_messages` |
+| 测试 | `test_summarizer.py` 24 条 + `test_context_engine_summary.py` 14 条 |
+
+```text
+$ uv run pytest -q               618 passed
+```
+
+关键点：
+
+- **摘要只来自事实**：goal 取最后一条 user 消息（或 facts.goal）；completed 取 assistant 文本；
+  failed_attempts 解析工具结果 JSON 的 status/error；pending_calls 来自未完成的 tool_call
+  与 `state.pending_approval`；files_changed/decisions/open_issues/next_step 来自 facts 与写工具参数。
+  没有信息的字段保持空，不编造。
+- **锚点**：最后一条 user 消息、未完成的 assistant 工具调用及其后续、最近一条工具错误所在组、
+  最近窗口（按整组选取，不拆 assistant 调用与 tool 结果对）；`facts` 与 `pending_approval`
+  通过 `run_state` system 消息注入上下文。
+- **纯函数**：`state.messages` 不被改写，摘要消息只存在于 `PreparedContext`。
+- **降级不静默**：摘要失败（异常或返回类型不对）→ `strategy=conservative_fallback`、
+  `degraded=true`、`degradation_reason`；被省略的消息 id 记录在 `omitted_message_ids`；
+  仍有锚点都放不下时抛 `ContextBudgetExceeded`。
+
 **各工单的验收要点**
 
 - **T1**：类型可构造、可校验；`Approval` 的 `args_digest` 必须 64 位十六进制；`ApprovalProvider` 是 Protocol。
@@ -834,7 +862,7 @@ $ uv run pytest -q               588 passed
 
 ### 4.2 M3 Context Engineering
 
-**状态：进行中（T1–T4 完成，2026-12-15）**
+**状态：进行中（T1–T5 完成，2026-12-16）**
 
 按 [ADR-0007](./adr/0007-context-compaction.md)：M3 做预算抽象、工具输出裁剪/artifact 化、
 `AGENTS.md` 根目录加载、确定性结构化摘要、保守降级与 manifest。
@@ -846,8 +874,8 @@ $ uv run pytest -q               588 passed
 | M3-T2 | Artifact 存储 | `FileArtifactStore`（内容寻址，`<workspace>/.runtime/artifacts/`）、`InMemoryArtifactStore`、`artifact:<sha256>` 引用校验 | ✅ 2026-12-15 |
 | M3-T3 | 项目指令加载 | `ProjectInstructionsLoader`：只读 workspace 根 `AGENTS.md`，记录来源、sha256 与大小上限 | ✅ 2026-12-15 |
 | M3-T4 | ContextEngine 与循环接入 | `DefaultContextEngine.prepare`、工具输出裁剪到 artifact、预算估算含 schema/system、循环每步调用并写 `context.compacted` | ✅ 2026-12-15 |
-| M3-T5 | 结构化摘要与保守降级 | `Summarizer` 协议、`DeterministicSummarizer`、锚点保留、degraded fallback | ⬜ 下一个 |
-| M3-T6 | 长上下文 benchmark、规范 v0.4、关闭 M3 | 超长会话 case、信息保留断言、规范回写与退出条件对照 | 全部 |
+| M3-T5 | 结构化摘要与保守降级 | `Summarizer` 协议、`DeterministicSummarizer`、锚点保留、degraded fallback | ✅ 2026-12-16 |
+| M3-T6 | 长上下文 benchmark、规范 v0.4、关闭 M3 | 超长会话 case、信息保留断言、规范回写与退出条件对照 | ⬜ 下一个 |
 
 **各工单的验收要点**
 
@@ -897,8 +925,8 @@ $ uv run pytest -q               588 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1、M2 完成，M3-T1–T4 完成（2026-12-15）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-588 个测试。下一步是 M3-T5（结构化摘要与保守降级）。
+当前进度：**M1、M2 完成，M3-T1–T5 完成（2026-12-16）**，仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
+618 个测试。下一步是 M3-T6（长上下文 benchmark、规范 v0.4、关闭 M3）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -924,7 +952,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 21. ~~M3-T2（Artifact 存储）~~ → 已完成，证据见 §4.2。
 22. ~~M3-T3（项目指令加载）~~ → 已完成，证据见 §4.2。
 23. ~~M3-T4（ContextEngine 与循环接入）~~ → 已完成，证据见 §4.2。
-24. **下一步：M3-T5（结构化摘要与保守降级）**。
+24. ~~M3-T5（结构化摘要与保守降级）~~ → 已完成，证据见 §4.2。
+25. **下一步：M3-T6（长上下文 benchmark、规范 v0.4、关闭 M3）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

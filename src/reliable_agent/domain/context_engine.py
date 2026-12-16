@@ -148,3 +148,68 @@ class ProjectInstructionsLoader(Protocol):
     """加载项目指令（ADR-0007 §3）。没有指令时返回 None，不报错。"""
 
     async def load(self) -> ProjectInstructions | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryFields:
+    """结构化摘要字段（规范 §9.4、ADR-0007 §5）。
+
+    只放"已发生的事实"；没有信息的字段保持空字符串/空元组，不编造。
+    """
+
+    goal: str = ""
+    completed: tuple[str, ...] = ()
+    files_changed: tuple[str, ...] = ()
+    decisions: tuple[str, ...] = ()
+    open_issues: tuple[str, ...] = ()
+    failed_attempts: tuple[str, ...] = ()
+    next_step: str = ""
+    pending_calls: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("goal", "next_step"):
+            value = getattr(self, name)
+            if not isinstance(value, str):
+                raise DomainValidationError(f"{name} 必须是 str")
+        for name in (
+            "completed",
+            "files_changed",
+            "decisions",
+            "open_issues",
+            "failed_attempts",
+            "pending_calls",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, str):
+                raise DomainValidationError(f"{name} 必须是一组字符串，不能是单个字符串")
+            try:
+                items = tuple(value)
+            except TypeError as exc:
+                raise DomainValidationError(f"{name} 必须是可迭代的字符串序列") from exc
+            for item in items:
+                if not isinstance(item, str):
+                    raise DomainValidationError(f"{name} 只能包含 str")
+            object.__setattr__(self, name, items)
+
+    def is_empty(self) -> bool:
+        return not (
+            self.goal
+            or self.completed
+            or self.files_changed
+            or self.decisions
+            or self.open_issues
+            or self.failed_attempts
+            or self.next_step
+            or self.pending_calls
+        )
+
+
+@runtime_checkable
+class Summarizer(Protocol):
+    """把旧消息压缩成结构化摘要（ADR-0007 §5）。可替换为模型总结式实现。"""
+
+    version: str
+
+    async def summarize(
+        self, state: ConversationState, messages: Sequence[Message]
+    ) -> SummaryFields: ...
