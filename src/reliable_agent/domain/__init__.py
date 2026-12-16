@@ -33,9 +33,13 @@ from reliable_agent.domain.errors import (
     DomainError,
     DomainValidationError,
     ErrorCode,
+    PersistenceError,
+    PersistentStateError,
     ProjectInstructionsError,
     ProviderError,
+    SchemaVersionError,
     ToolError,
+    VersionConflict,
 )
 from reliable_agent.domain.events import EventType, RuntimeEvent
 from reliable_agent.domain.messages import (
@@ -47,6 +51,7 @@ from reliable_agent.domain.messages import (
     ToolCall,
     Usage,
 )
+from reliable_agent.domain.persistence import ClaimOutcome, ClaimResult, Persistence
 from reliable_agent.domain.policy import PolicyDecision, PolicyReason, PolicyResult
 from reliable_agent.domain.risk import Risk, SideEffect
 from reliable_agent.domain.state import (
@@ -75,6 +80,8 @@ __all__ = [
     "ApprovalRequest",
     "ArtifactNotFoundError",
     "CancelToken",
+    "ClaimOutcome",
+    "ClaimResult",
     "ContextBudget",
     "ContextBudgetExceeded",
     "ContextEngine",
@@ -91,6 +98,9 @@ __all__ = [
     "ModelEventKind",
     "ModelRequest",
     "ModelResponse",
+    "Persistence",
+    "PersistenceError",
+    "PersistentStateError",
     "PolicyContext",
     "PolicyDecision",
     "PolicyReason",
@@ -107,6 +117,7 @@ __all__ = [
     "RunStatus",
     "RunTermination",
     "RuntimeEvent",
+    "SchemaVersionError",
     "SideEffect",
     "Summarizer",
     "SummaryFields",
@@ -122,5 +133,6 @@ __all__ = [
     "ToolResultStatus",
     "ToolRuntimeConfig",
     "Usage",
+    "VersionConflict",
     "is_transition_allowed",
 ]

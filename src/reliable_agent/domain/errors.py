@@ -90,6 +90,36 @@ class ArtifactNotFoundError(DomainError):
         super().__init__(f"artifact 不存在: {ref}")
 
 
+class PersistenceError(DomainError):
+    """持久化层可预期错误的基类（ADR-0008 §3）。"""
+
+
+class VersionConflict(PersistenceError):
+    """乐观版本与数据库当前版本不一致：commit 拒绝覆盖。"""
+
+    def __init__(self, conversation_id: str, expected_version: int, actual_version: int) -> None:
+        self.conversation_id = conversation_id
+        self.expected_version = expected_version
+        self.actual_version = actual_version
+        super().__init__(
+            f"版本冲突: conversation={conversation_id!r} "
+            f"expected={expected_version} actual={actual_version}"
+        )
+
+
+class SchemaVersionError(PersistenceError):
+    """数据库 schema 版本高于当前代码支持的版本：拒绝加载。"""
+
+    def __init__(self, found: int, supported: int) -> None:
+        self.found = found
+        self.supported = supported
+        super().__init__(f"数据库 schema 版本 {found} 高于支持的版本 {supported}，拒绝加载")
+
+
+class PersistentStateError(PersistenceError):
+    """持久化状态不允许本次操作（例如对已终态 claim 再次 complete）。"""
+
+
 class ProviderError(DomainError):
     """模型供应商调用失败。
 

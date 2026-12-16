@@ -943,7 +943,7 @@ $ uv run pytest -q               622 passed
 
 ### 4.3 M4 状态恢复与可观测性
 
-**状态：进行中（ADR-0008 定稿，2026-12-16；T1 待开始）**
+**状态：进行中（ADR-0008 定稿；T1 完成，2026-12-17）**
 
 开工决定：ADR-0008《持久化、恢复与可观测性》已接受，固定 SQLite schema v1、迁移规则、
 Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未完成工具调用的恢复分类、
@@ -951,14 +951,37 @@ Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未�
 
 | 工单 | 内容 | 验收要点 | 依赖 | 状态 |
 |---|---|---|---|---|
-| M4-T1 | Persistence 类型与协议 v0.5 | `ClaimOutcome`/`ClaimResult`、持久化错误类型、`Persistence` 协议扩展（holder fencing、租约、approval、reclaim） | — | ⬜ 下一个 |
-| M4-T2 | SQLite schema 与迁移 | schema v1、`schema_migrations` 向前迁移、未知版本拒绝、WAL/foreign_keys/busy_timeout、备份说明 | T1 | ⬜ |
+| M4-T1 | Persistence 类型与协议 v0.5 | `ClaimOutcome`/`ClaimResult`、持久化错误类型、`Persistence` 协议扩展（holder fencing、租约、approval、reclaim） | — | ✅ 2026-12-17 |
+| M4-T2 | SQLite schema 与迁移 | schema v1、`schema_migrations` 向前迁移、未知版本拒绝、WAL/foreign_keys/busy_timeout、备份说明 | T1 | ⬜ 下一个 |
 | M4-T3 | `SqlitePersistence` 核心 | `load` / `commit` 原子写状态+消息+事件、乐观版本冲突、事务内租约 fencing、`append_events` | T2 | ⬜ |
 | M4-T4 | SQLite 租约 guard 与 claim 去重 | `SqliteConversationGuard`（TTL/续租/释放/死进程接管）、claim/complete/reclaim 状态机、审批记录存取 | T1、T3 | ⬜ |
 | M4-T5 | Loop checkpoint 与 claim 接入 | 可选 `persistence`、事件缓冲、规范 §10.1 的 checkpoint 点、模型/工具 intent 与结果原子提交、claim/complete、`LeaseLostError` 停止 | T3、T4 | ⬜ |
 | M4-T6 | Resume 与未知副作用 | `resume_conversation` / `rar resume`：未完成工具调用分类、只读工具重试、有副作用未知结果 → `UNKNOWN_OUTCOME` + `WAITING_APPROVAL` 且不重放 | T4、T5 | ⬜ |
 | M4-T7 | 可观测性 | 脱敏事件 sink/边界、`rar runs list` / `rar runs show`（`--json`）、`docs/security.md` 文件保护与迁移说明 | T3（可与 T6 并行） | ⬜ |
 | M4-T8 | 崩溃故障注入、规范 v0.5、关闭 M4 | ADR-0008 §7 崩溃点矩阵全覆盖、"未知副作用不重放"的故障注入测试、规范回写与退出条件对照 | 全部 | ⬜ |
+
+**M4-T1 已交付（2026-12-17）**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/persistence.py` | `Persistence` 协议 v0.5（holder fencing 的 commit/claim/complete/reclaim、租约、审批、reclaim）、`ClaimOutcome`、`ClaimResult`（outcome 与 record/result 一致性校验） |
+| `domain/errors.py` | `PersistenceError` 基类、`VersionConflict`、`SchemaVersionError`、`PersistentStateError` |
+| `domain/__init__.py` | 导出新类型；结构守卫新增 `persistence.py` |
+| 测试 | `tests/unit/test_persistence_types.py` 19 条 |
+
+```text
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   108 files already formatted
+$ uv run mypy src tests          Success: no issues found in 100 source files
+$ uv run pytest -q               641 passed
+```
+
+要点：
+
+- 所有改变持久化状态的方法都显式接收 keyword-only `holder`；协议文档写明实现必须在同一事务内校验租约与乐观版本。
+- `ClaimResult` 在构造期强制 outcome 与 `record.state` 匹配，terminal/unresolved outcome 必须带既有 `ToolResult`，`result.call_id` 必须一致。
+- `LeaseLostError` 复用已有定义；新增的四类持久化错误均为 `DomainError` 子类。
+- 本轮只有类型与协议，还没有 SQLite 实现（T2/T3）。
 
 **M4 关键决定（详见 ADR-0008）**
 
@@ -1002,7 +1025,7 @@ Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未�
 
 当前进度：**M1、M2、M3 完成；M4 规划完成（ADR-0008 定稿，2026-12-16，T1 待开始）**，
 仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-622 个测试，规范 v0.4（M4 完成后回写 v0.5）。
+641 个测试，规范 v0.4（M4 完成后回写 v0.5）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -1031,7 +1054,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 24. ~~M3-T5（结构化摘要与保守降级）~~ → 已完成，证据见 §4.2。
 25. ~~M3-T6（长上下文 benchmark、规范 v0.4、关闭 M3）~~ → 已完成，M3 关闭，证据见 §4.2。
 26. ~~M4 规划~~ → ADR-0008 已定稿，工单见 §4.3。
-27. **下一步：M4-T1（Persistence 类型与协议 v0.5）**。
+27. ~~M4-T1（Persistence 类型与协议 v0.5）~~ → 已完成，证据见 §4.3。
+28. **下一步：M4-T2（SQLite schema 与迁移）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。
