@@ -16,10 +16,12 @@ import typer
 
 from reliable_agent.application.approvers import DenyAllApprover, InteractiveApprover
 from reliable_agent.application.event_sinks import InMemoryEventSink
+from reliable_agent.application.resume import ResumeOutcome
 from reliable_agent.application.services import AgentService, format_event
 from reliable_agent.benchmarks.case import load_case
 from reliable_agent.benchmarks.runner import run_case
 from reliable_agent.config import ConfigError, Settings
+from reliable_agent.domain.errors import DomainError
 from reliable_agent.domain.protocols import ApprovalProvider
 from reliable_agent.domain.state import RunLimits, RunResult, RunTermination
 
@@ -59,6 +61,24 @@ async def _ask_once(service: AgentService, question: str, limits: RunLimits) -> 
         await service.aclose()
 
 
+def _echo_result(result: RunResult) -> None:
+    typer.echo(result.text if result.text is not None else "（模型没有返回文本）")
+    typer.echo("")
+    typer.echo(
+        f"终止原因: {result.termination.value}  步骤: {result.steps}  工具调用: {result.tool_calls}"
+    )
+    typer.echo(f"会话: {result.conversation_id}  run: {result.run_id}")
+    if result.error_code is not None:
+        typer.secho(f"错误: {result.error_code.value} {result.error_message or ''}", err=True)
+
+
+def _echo_events(events: InMemoryEventSink) -> None:
+    typer.echo("")
+    typer.echo("事件:")
+    for event in events.events:
+        typer.echo(f"  {format_event(event)}")
+
+
 @app.command()
 def ask(
     question: str = typer.Argument(..., help="要问的问题"),
@@ -74,9 +94,14 @@ def ask(
     approval_timeout: float | None = typer.Option(
         None, "--approval-timeout", min=0.1, help="单次审批等待上限（秒），覆盖配置"
     ),
+    persist: bool = typer.Option(
+        False, "--persist", help="启用 SQLite 持久化（可用 rar resume 恢复本次会话）"
+    ),
 ) -> None:
     """用真实模型回答一个问题。"""
     settings = _load_settings(config)
+    if persist:
+        settings.persistence.enabled = True
     if approval_timeout is not None:
         settings.policy.approval_timeout_seconds = approval_timeout
     approver: ApprovalProvider = DenyAllApprover() if no_approval else InteractiveApprover()
@@ -99,21 +124,83 @@ def ask(
     except ConfigError as exc:
         _fail(f"配置错误：{exc}")
 
-    typer.echo(result.text if result.text is not None else "（模型没有返回文本）")
-    typer.echo("")
-    typer.echo(
-        f"终止原因: {result.termination.value}  步骤: {result.steps}  工具调用: {result.tool_calls}"
-    )
-    if result.error_code is not None:
-        typer.secho(f"错误: {result.error_code.value} {result.error_message or ''}", err=True)
+    _echo_result(result)
 
     if show_events:
-        typer.echo("")
-        typer.echo("事件:")
-        for event in events.events:
-            typer.echo(f"  {format_event(event)}")
+        _echo_events(events)
 
     if result.termination is not RunTermination.FINAL_ANSWER:
+        raise typer.Exit(1)
+
+
+@app.command()
+def resume(
+    conversation_id: str = typer.Argument(..., help="要从 SQLite 恢复的会话 ID"),
+    workspace: Path = typer.Option(Path(), "--workspace", "-w", help="要分析的工作区"),
+    config: Path | None = typer.Option(None, "--config", help="配置文件路径"),
+    max_steps: int | None = typer.Option(None, "--max-steps", min=1, help="覆盖最大步数"),
+    show_events: bool = typer.Option(False, "--show-events", help="打印事件时间线"),
+    no_approval: bool = typer.Option(
+        False,
+        "--no-approval",
+        help="不进入交互审批：中风险工具一律按拒绝处理（非交互环境用）",
+    ),
+    approval_timeout: float | None = typer.Option(
+        None, "--approval-timeout", min=0.1, help="单次审批等待上限（秒），覆盖配置"
+    ),
+) -> None:
+    """从 SQLite 恢复一个因崩溃/中断未结束的会话（M4-T6）。
+
+    结果未知的副作用调用不会被自动重放；该情况下退出码为 2 并提示需要人工处理。
+    """
+    settings = _load_settings(config)
+    settings.persistence.enabled = True
+    if approval_timeout is not None:
+        settings.policy.approval_timeout_seconds = approval_timeout
+    approver: ApprovalProvider = DenyAllApprover() if no_approval else InteractiveApprover()
+    limits = settings.limits()
+    if max_steps is not None:
+        limits = RunLimits(
+            max_steps=max_steps,
+            deadline_seconds=limits.deadline_seconds,
+            max_tool_calls=limits.max_tool_calls,
+        )
+
+    events = InMemoryEventSink()
+    try:
+        service = _service(settings, workspace, events, approver)
+    except ConfigError as exc:
+        _fail(f"配置错误：{exc}")
+
+    async def _resume_once() -> ResumeOutcome:
+        try:
+            return await service.resume(conversation_id, limits=limits)
+        finally:
+            await service.aclose()
+
+    try:
+        outcome = asyncio.run(_resume_once())
+    except (ConfigError, DomainError) as exc:
+        _fail(f"恢复失败：{exc}")
+
+    if outcome.manual_intervention_required:
+        typer.secho(
+            "需要人工处理：检测到结果未知的副作用调用（不会自动重放）",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+        typer.echo("unknown_outcome_calls: " + ", ".join(outcome.unknown_outcome_call_ids))
+        typer.echo(f"会话状态: {outcome.state.status.value}")
+        if show_events:
+            _echo_events(events)
+        raise typer.Exit(2)
+
+    if outcome.result is None:
+        _fail("恢复未返回结果")
+    _echo_result(outcome.result)
+    if show_events:
+        _echo_events(events)
+    if outcome.result.termination is not RunTermination.FINAL_ANSWER:
         raise typer.Exit(1)
 
 

@@ -110,13 +110,14 @@
 | 2 | `run_command` 的参数守卫只能拒绝绝对路径与 `..` | 工作区内指向外部的**符号链接**仍可能被读到 | 容器/路径解析加强（后续里程碑） |
 | 3 | 敏感文件规则固定在代码里 | 无法按项目增删 | 后续做成配置 |
 | 4 | **审批只在进程内** | 进程退出即丢失审批与待办调用，不能恢复 | M4 进行中（T1–T2 完成，尚无 loop 持久化/恢复） |
-| 5 | 默认 CLI/service 仍未接入 SQLite persistence | `DefaultAgentLoop` 已支持注入 `persistence`（checkpoint/claim/审批落库）；service/CLI 默认仍是内存 guard 与无 persistence，resume 与查看器未实现 | M4（T6/T7） |
+| 5 | SQLite 持久化默认关闭 | 默认仍是内存 guard/无 persistence（兼容 M1–M3）；用 `[persistence] enabled=true` / `RAR_PERSISTENCE_ENABLED` / `rar ask --persist` 启用后可跨进程恢复；查看器未实现 | M4-T7（查看器） |
 | 6 | 流式未实现 | `stream()` 抛 `NotImplementedError` | 后续 ADR |
 | 7 | M3 已实现预算/裁剪/确定性摘要；模型总结式压缩与确定性裁剪阶段未实现 | 预算不足时走降级或显式失败 | ADR-0007 已知限制（后续） |
 | 8 | 单进程、单活跃 run | 同一会话第二个 run 直接拒绝 | 设计如此（ADR-0004） |
 | 9 | 交互审批的预览会显示参数摘要（≤500 字符） | 终端被旁人看到时会暴露部分参数 | 用户不要在共享屏幕时审批敏感操作 |
 | 10 | 模型输出的工具调用依赖工具自身校验 | 若新增工具不遵守 `DeclaredTool` 约定会失去统一保护 | 约定 + 评审 |
 | 11 | 没有审批"记住本次运行内允许" | 同一工具重复调用会反复询问 | 后续（scope 预留） |
+| 12 | `tool_call.call_id` 为全局主键 | 同一个 SQLite 库不同 run 复用同一 call_id 会冲突（ARGS/run 不一致错误）；需调用方保证 call_id 全局唯一 | 后续迁移为 `(run_id, call_id)` 复合键 |
 
 ## 4. 安全回归测试索引
 

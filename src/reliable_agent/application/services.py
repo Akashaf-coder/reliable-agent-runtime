@@ -14,6 +14,7 @@ from reliable_agent.application.context_engine import DefaultContextEngine
 from reliable_agent.application.conversation_guard import InMemoryConversationGuard
 from reliable_agent.application.event_sinks import NullEventSink
 from reliable_agent.application.policy import StaticRiskPolicy
+from reliable_agent.application.resume import ResumeOutcome, resume_conversation
 from reliable_agent.application.summarizer import DeterministicSummarizer
 from reliable_agent.application.token_estimator import HeuristicTokenEstimator
 from reliable_agent.application.tool_registry import InMemoryToolRegistry
@@ -31,6 +32,10 @@ from reliable_agent.domain.protocols import (
 from reliable_agent.domain.state import ConversationState, RunLimits, RunResult
 from reliable_agent.infrastructure.artifacts import FileArtifactStore
 from reliable_agent.infrastructure.instructions import FileInstructionsLoader
+from reliable_agent.infrastructure.persistence import (
+    SqliteConversationGuard,
+    SqlitePersistence,
+)
 from reliable_agent.infrastructure.providers.openai_compat import OpenAICompatibleProvider
 from reliable_agent.infrastructure.sandbox import UnavailableSandbox
 from reliable_agent.infrastructure.tools import ReadFileTool, RunCommandTool, SearchTextTool
@@ -49,13 +54,28 @@ class AgentService:
         guard: ConversationGuard | None = None,
         approver: ApprovalProvider | None = None,
         sandbox: Sandbox | None = None,
+        persistence: SqlitePersistence | None = None,
     ) -> None:
         if not workspace.is_dir():
             raise ConfigError(f"工作区不存在或不是目录: {workspace}")
         self._settings = settings
         self._workspace = workspace.resolve()
         self._events: EventSink = events or NullEventSink()
-        self._guard: ConversationGuard = guard or InMemoryConversationGuard()
+        if persistence is not None:
+            self._persistence: SqlitePersistence | None = persistence
+        elif settings.persistence.enabled:
+            self._persistence = SqlitePersistence(
+                self._resolve_persistence_path(settings.persistence.path)
+            )
+        else:
+            self._persistence = None
+        self._persistence_ready = False
+        if guard is not None:
+            self._guard = guard
+        elif self._persistence is not None:
+            self._guard = SqliteConversationGuard(self._persistence)
+        else:
+            self._guard = InMemoryConversationGuard()
         # 没有审批人时，中风险工具不注册，策略也不会放行（fail-closed）。
         self._approver = approver
         self._sandbox: Sandbox = sandbox or UnavailableSandbox()
@@ -114,6 +134,17 @@ class AgentService:
             )
         return registry
 
+    def _resolve_persistence_path(self, raw: str) -> Path:
+        path = Path(raw)
+        if not path.is_absolute():
+            path = self._workspace / path
+        return path.resolve()
+
+    async def _ensure_persistence(self) -> None:
+        if self._persistence is not None and not self._persistence_ready:
+            await self._persistence.initialize()
+            self._persistence_ready = True
+
     def _resolve_roots(self, roots: Sequence[str]) -> tuple[Path, ...]:
         resolved: list[Path] = []
         for raw in roots:
@@ -138,6 +169,7 @@ class AgentService:
             approval_timeout_seconds=self._settings.policy.approval_timeout_seconds,
             context_engine=self._context_engine,
             context_budget=self._settings.context.to_budget(),
+            persistence=self._persistence,
         )
 
     # ---- 执行 -------------------------------------------------------------
@@ -157,6 +189,7 @@ class AgentService:
     ) -> RunResult:
         if not question.strip():
             raise ConfigError("问题不能为空")
+        await self._ensure_persistence()
         conversation = state or self.new_conversation()
         conversation.append_message(
             Message(
@@ -167,6 +200,23 @@ class AgentService:
             )
         )
         return await self._build_loop().run(conversation, limits or self._settings.limits())
+
+    async def resume(
+        self,
+        conversation_id: str,
+        *,
+        limits: RunLimits | None = None,
+    ) -> ResumeOutcome:
+        """从 SQLite 恢复一个持久化会话（M4-T6）。"""
+        if self._persistence is None:
+            raise ConfigError("恢复会话需要启用 SQLite 持久化（[persistence] enabled = true）")
+        await self._ensure_persistence()
+        return await resume_conversation(
+            self._persistence,
+            conversation_id,
+            loop=self._build_loop(),
+            limits=limits or self._settings.limits(),
+        )
 
     async def aclose(self) -> None:
         closer = getattr(self._provider, "aclose", None)

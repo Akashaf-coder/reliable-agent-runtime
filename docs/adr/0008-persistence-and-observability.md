@@ -44,6 +44,9 @@ TTL 300s、`commit()` 事务内 fencing。但还缺五个具体决定：
   事务/锁，也让多进程访问天然走 SQLite 的锁与 WAL；M4 的性能不是目标。
 - 数据库文件默认 `.runtime/state.db`（`.runtime/` 已在 `.gitignore`），通过
   `[persistence] path` 与 `RAR_PERSISTENCE_PATH` 配置；目录不存在时自动创建。
+  **实现补充（M4-T6）**：增加 `[persistence] enabled`（默认 `false`）与
+  `RAR_PERSISTENCE_ENABLED`，以保持 M1–M3 的纯内存路径与兼容性；启用后（或 CLI
+  `rar ask --persist`、`rar resume`）才创建 SQLite 存储并把 guard 切换为 SQLite 租约。
 - 内容为明文（会话消息需要可恢复），提醒用户保护该文件的权限与备份。
 
 ### 2. Schema v1 与迁移
@@ -166,6 +169,7 @@ class Persistence(Protocol):
 
     async def append_events(self, events: Sequence["RuntimeEvent"]) -> None: ...  # 仅遥测
 
+    async def lookup_claim(self, call_id: str) -> "ClaimResult | None": ...  # 只读，恢复分类用
     async def claim_tool_call(self, record: "ToolCallRecord", *, holder: str) -> "ClaimResult": ...
     async def complete_tool_call(self, call_id: str, result: "ToolResult", *, holder: str) -> None: ...
     async def reclaim_tool_call(self, call_id: str, *, holder: str) -> "ToolCallRecord": ...  # 仅只读工具恢复用
@@ -262,6 +266,15 @@ class Persistence(Protocol):
 
 5. 所有未完成调用处理完后，若状态为 `RUNNING`（或审批重新解决后），把 state 交回
    `DefaultAgentLoop.run()` 继续（循环从当前 step/messages 继续，先完成未决调用再请求模型）。
+
+**实现补充（M4-T6）**：入口为 `application.resume.resume_conversation(persistence, conversation_id, *, loop, limits)`，
+返回 `ResumeOutcome`（正常 `result`，或 `manual_intervention_required=true` 且 `result=None`）。
+实际租约接管、`run.resumed` 事件与未决调用处理在 `DefaultAgentLoop.resume()` 内完成（单次租约生命周期）：
+未决调用通过只读 `Persistence.lookup_claim(call_id)` 分类；结果未知时写 `tool.unknown_outcome` 事件、
+以 `ToolResult(status=unknown_outcome)` 补 tool 消息、`state.wait_for_approval(call_id)`，并抛
+`ManualInterventionRequired`；之后的状态保持 `WAITING_APPROVAL`，再次 resume 仍返回人工处理、不调用模型。
+CLI：`rar ask --persist`（或配置启用）写入 SQLite；`rar resume <conversation_id>` 恢复，
+人工处理场景退出码为 2。
 
 ### 6. Tracing、脱敏与查看器
 

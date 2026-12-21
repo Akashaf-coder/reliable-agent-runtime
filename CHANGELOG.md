@@ -33,6 +33,7 @@
 - M4-T3：`SqlitePersistence` 核心（原子 commit + 版本冲突 + 租约 fencing、load、append_events、租约底层读写）。
 - M4-T4：`SqliteConversationGuard`（TTL + 后台心跳续租 + fail-closed）、tool claim/complete/reclaim 状态机、审批记录存取（approval 表）。
 - M4-T5：`DefaultAgentLoop` 可选 `persistence`：事件缓冲 + checkpoint（模型/工具意图、结果、审批、终态）、claim → execute → complete、审批记录落库、`LeaseLostError` 向上抛；`ToolRegistry.preflight` 只读策略判定。
+- M4-T6：`resume_conversation` 与 `DefaultAgentLoop.resume()`；未完成调用分类（已终态复用、只读 reclaim 重试、有副作用未知 → `UNKNOWN_OUTCOME` + `WAITING_APPROVAL` 不重放）；`rar ask --persist` / `rar resume`；`lookup_claim`；持久化配置默认关闭/可启用。
 
 ### 计划中
 

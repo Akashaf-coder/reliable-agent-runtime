@@ -41,6 +41,8 @@ _ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     "RAR_CONTEXT_MAX_TOOL_OUTPUT_TOKENS": ("context", "max_tool_output_tokens"),
     "RAR_CONTEXT_KEEP_RECENT_MESSAGES": ("context", "keep_recent_messages"),
     "RAR_CONTEXT_PROJECT_INSTRUCTIONS_MAX_BYTES": ("context", "project_instructions_max_bytes"),
+    "RAR_PERSISTENCE_PATH": ("persistence", "path"),
+    "RAR_PERSISTENCE_ENABLED": ("persistence", "enabled"),
 }
 _API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
 
@@ -119,6 +121,16 @@ class ContextSettings(BaseModel):
         )
 
 
+class PersistenceSettings(BaseModel):
+    """SQLite 持久化路径（M4，ADR-0008 §1）。相对路径相对于 workspace。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # 默认关闭以保持 M1–M3 的纯内存路径；启用后写入 path（相对 workspace）。
+    enabled: bool = False
+    path: str = Field(default=".runtime/state.db", min_length=1)
+
+
 class ToolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -150,6 +162,7 @@ class Settings(BaseModel):
     policy: PolicySettings = Field(default_factory=PolicySettings)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
+    persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
 
     # ---- 加载 -------------------------------------------------------------
 
@@ -261,7 +274,7 @@ def _coerce(raw: str, field: str) -> Any:
             return float(raw)
         except ValueError as exc:
             raise ConfigError(f"需要数字，收到 {raw!r}", field=field) from exc
-    if field == "required":
+    if field in {"required", "enabled"}:
         lowered = raw.strip().lower()
         if lowered in {"1", "true", "yes", "on"}:
             return True

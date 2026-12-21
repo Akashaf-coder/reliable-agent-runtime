@@ -33,6 +33,7 @@ class EventType(StrEnum):
     TOOL_DENIED = "tool.denied"
     TOOL_CLAIMED = "tool.claimed"
     TOOL_COMPLETED = "tool.completed"
+    TOOL_UNKNOWN_OUTCOME = "tool.unknown_outcome"
     CONTEXT_COMPACTED = "context.compacted"
     POLICY_EVALUATED = "policy.evaluated"
 

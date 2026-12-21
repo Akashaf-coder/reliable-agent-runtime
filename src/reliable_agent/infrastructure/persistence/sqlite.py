@@ -445,6 +445,31 @@ class SqlitePersistence:
 
     # ---- tool claim / complete / reclaim（M4-T4，ADR-0008 §3）----------------
 
+    async def lookup_claim(self, call_id: str) -> ClaimResult | None:
+        """只读查询某个 call 的 claim 状态与既有结果；无记录返回 None。"""
+        return await asyncio.to_thread(self._lookup_claim_sync, call_id)
+
+    def _lookup_claim_sync(self, call_id: str) -> ClaimResult | None:
+        connection = self._database.connect()
+        try:
+            row = connection.execute(
+                "SELECT * FROM tool_call WHERE call_id = ?", (call_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            record = _record_from_row(row)
+            outcome = _claim_outcome_for(record.state)
+            result = None
+            if outcome in (
+                ClaimOutcome.ALREADY_SUCCEEDED,
+                ClaimOutcome.ALREADY_FAILED,
+                ClaimOutcome.UNKNOWN_OUTCOME,
+            ):
+                result = _result_from_row(row)
+            return ClaimResult(outcome=outcome, record=record, result=result)
+        finally:
+            connection.close()
+
     async def claim_tool_call(self, record: ToolCallRecord, *, holder: str) -> ClaimResult:
         """唯一 claim：新记录为 CLAIMED；已有记录按状态返回既有 outcome/result。"""
         if record.state is not ToolCallState.CLAIMED:

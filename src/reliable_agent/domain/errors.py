@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -118,6 +118,19 @@ class SchemaVersionError(PersistenceError):
 
 class PersistentStateError(PersistenceError):
     """持久化状态不允许本次操作（例如对已终态 claim 再次 complete）。"""
+
+
+class ManualInterventionRequired(DomainError):
+    """恢复时发现结果未知的副作用调用：不自动重放，转人工处理（ADR-0008 §5）。"""
+
+    def __init__(self, conversation_id: str, call_ids: Sequence[str]) -> None:
+        self.conversation_id = conversation_id
+        self.call_ids = tuple(call_ids)
+        joined = ", ".join(self.call_ids) if self.call_ids else "?"
+        super().__init__(
+            f"会话 {conversation_id!r} 存在结果未知的副作用调用（{joined}），"
+            "需要人工确认，已停止恢复且不会自动重放"
+        )
 
 
 class ProviderError(DomainError):

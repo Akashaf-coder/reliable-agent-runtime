@@ -45,11 +45,17 @@ from reliable_agent.domain.context import (
 )
 from reliable_agent.domain.context_engine import ContextBudget, ContextEngine
 from reliable_agent.domain.digest import stable_digest
-from reliable_agent.domain.errors import ErrorCode, PersistenceError, ProviderError, ToolError
+from reliable_agent.domain.errors import (
+    ErrorCode,
+    ManualInterventionRequired,
+    PersistenceError,
+    ProviderError,
+    ToolError,
+)
 from reliable_agent.domain.events import EventType, RuntimeEvent
 from reliable_agent.domain.ids import new_id, to_iso
 from reliable_agent.domain.messages import Message, ModelRequest, ModelResponse, ToolCall
-from reliable_agent.domain.persistence import ClaimOutcome, Persistence
+from reliable_agent.domain.persistence import ClaimOutcome, ClaimResult, Persistence
 from reliable_agent.domain.policy import PolicyDecision
 from reliable_agent.domain.protocols import (
     ApprovalProvider,
@@ -58,6 +64,7 @@ from reliable_agent.domain.protocols import (
     ModelProvider,
     ToolRegistry,
 )
+from reliable_agent.domain.risk import SideEffect
 from reliable_agent.domain.state import (
     ConversationState,
     LeaseLostError,
@@ -148,25 +155,118 @@ class DefaultAgentLoop:
         if self._persistence is not None:
             # 上次失败运行留下的未提交事件不能混进本次运行。
             self._event_buffer.clear()
-
         start_step = state.step
-        tool_calls_made = 0
-        approvals: list[Approval] = (
-            list(await self._persistence.list_approvals(state.run_id))
-            if self._persistence is not None
-            else []
-        )
-        deadline_at = (
-            self._now() + timedelta(seconds=limits.deadline_seconds)
-            if limits.deadline_seconds is not None
-            else None
-        )
-
         try:
+            approvals: list[Approval] = (
+                list(await self._persistence.list_approvals(state.run_id))
+                if self._persistence is not None
+                else []
+            )
+            deadline_at = self._deadline_at(limits)
             self._enter_running(state)
             self._emit(EventType.RUN_STARTED, state, status=RunStatus.RUNNING.value)
             await self._checkpoint(state)
+            return await self._run_until_terminal(
+                state,
+                limits,
+                start_step=start_step,
+                tool_calls_made=0,
+                approvals=approvals,
+                deadline_at=deadline_at,
+            )
+        finally:
+            try:
+                await self._guard.release(state.conversation_id, holder)
+            finally:
+                self._holder = None
 
+    async def resume(
+        self,
+        state: ConversationState,
+        limits: RunLimits,
+        *,
+        old_holder: str | None = None,
+    ) -> RunResult:
+        """恢复一个 RUNNING / WAITING_APPROVAL 的持久化 run（ADR-0008 §5）。
+
+        先接管租约、写 run.resumed，再按 tool_call 表分类处理未完成工具调用，
+        全部解决后从当前 step/messages 继续请求模型。发现未知副作用时标记
+        UNKNOWN_OUTCOME、转 WAITING_APPROVAL 并抛 ManualInterventionRequired（不调用模型）。
+        """
+        if self._persistence is None:
+            raise ValueError("resume 需要 persistence")
+        if state.is_terminal:
+            raise RunNotActiveError(state.status, "resume")
+        if state.status not in (
+            RunStatus.CREATED,
+            RunStatus.RUNNING,
+            RunStatus.WAITING_APPROVAL,
+        ):
+            raise RunNotActiveError(state.status, "resume")
+
+        holder = f"{state.run_id}:{os.getpid()}:{new_id('h').split('_', 1)[1][:8]}"
+        await self._guard.acquire(state.conversation_id, holder)
+        self._holder = holder
+        self._event_buffer.clear()
+        start_step = state.step
+        try:
+            approvals = list(await self._persistence.list_approvals(state.run_id))
+            deadline_at = self._deadline_at(limits)
+
+            if state.status is RunStatus.WAITING_APPROVAL:
+                manual_ids = self._manual_unknown_call_ids(state)
+                if manual_ids:
+                    self._emit(
+                        EventType.RUN_RESUMED,
+                        state,
+                        status=state.status.value,
+                        attributes={"old_holder": old_holder, "manual_intervention": True},
+                    )
+                    await self._checkpoint(state)
+                    raise ManualInterventionRequired(state.conversation_id, manual_ids)
+                state.resolve_approval()
+            elif state.status is RunStatus.RUNNING:
+                state.resume()
+            else:
+                state.start()
+
+            self._emit(
+                EventType.RUN_RESUMED,
+                state,
+                status=RunStatus.RUNNING.value,
+                attributes={"old_holder": old_holder},
+            )
+            await self._checkpoint(state)
+
+            pending = self._unresolved_tool_calls(state)
+            if pending:
+                await self._resume_pending_tool_calls(state, pending, approvals, deadline_at)
+
+            return await self._run_until_terminal(
+                state,
+                limits,
+                start_step=start_step,
+                tool_calls_made=0,
+                approvals=approvals,
+                deadline_at=deadline_at,
+            )
+        finally:
+            try:
+                await self._guard.release(state.conversation_id, holder)
+            finally:
+                self._holder = None
+
+    async def _run_until_terminal(
+        self,
+        state: ConversationState,
+        limits: RunLimits,
+        *,
+        start_step: int,
+        tool_calls_made: int,
+        approvals: list[Approval],
+        deadline_at: datetime | None,
+    ) -> RunResult:
+        try:
             while True:
                 steps_used = state.step - start_step
                 if steps_used >= limits.max_steps:
@@ -275,11 +375,155 @@ class DefaultAgentLoop:
                 error_code=error.code,
                 error_message=error.message,
             )
-        finally:
-            try:
-                await self._guard.release(state.conversation_id, holder)
-            finally:
-                self._holder = None
+
+    def _deadline_at(self, limits: RunLimits) -> datetime | None:
+        if limits.deadline_seconds is None:
+            return None
+        return self._now() + timedelta(seconds=limits.deadline_seconds)
+
+    # ---- 恢复：未完成工具调用的分类处理 ------------------------------------
+
+    @staticmethod
+    def _unresolved_tool_calls(state: ConversationState) -> list[ToolCall]:
+        resolved = {m.tool_call_id for m in state.messages if m.role == "tool" and m.tool_call_id}
+        calls: list[ToolCall] = []
+        for message in state.messages:
+            if message.role != "assistant":
+                continue
+            raw = message.metadata.get("tool_calls")
+            if not isinstance(raw, list):
+                continue
+            for item in raw:
+                if not isinstance(item, Mapping):
+                    continue
+                call_id = item.get("id")
+                name = item.get("name")
+                arguments = item.get("arguments")
+                if not isinstance(call_id, str) or not call_id or call_id in resolved:
+                    continue
+                if not isinstance(name, str) or not name:
+                    continue
+                calls.append(
+                    ToolCall(
+                        id=call_id,
+                        name=name,
+                        arguments=dict(arguments) if isinstance(arguments, Mapping) else {},
+                    )
+                )
+        return calls
+
+    @staticmethod
+    def _manual_unknown_call_ids(state: ConversationState) -> tuple[str, ...]:
+        ids: list[str] = []
+        for message in state.messages:
+            if (
+                message.role == "tool"
+                and message.tool_call_id
+                and message.metadata.get("status") == ToolResultStatus.UNKNOWN_OUTCOME.value
+            ):
+                ids.append(message.tool_call_id)
+        if state.pending_approval is not None and state.pending_approval in ids:
+            return tuple(dict.fromkeys(ids))
+        return ()
+
+    async def _resume_pending_tool_calls(
+        self,
+        state: ConversationState,
+        calls: Sequence[ToolCall],
+        approvals: list[Approval],
+        deadline_at: datetime | None,
+    ) -> None:
+        assert self._persistence is not None
+        assert self._holder is not None
+        step = max(1, state.step)
+        claims: dict[str, ClaimResult | None] = {}
+        for call in calls:
+            claims[call.id] = await self._persistence.lookup_claim(call.id)
+
+        uncertain: list[tuple[ToolCall, ClaimResult]] = []
+        for call in calls:
+            claim = claims[call.id]
+            if claim is None:
+                continue
+            if claim.outcome is ClaimOutcome.ALREADY_CLAIMED:
+                tool = self._tools.get(call.name)
+                if tool is None or tool.side_effect is not SideEffect.NONE:
+                    uncertain.append((call, claim))
+            elif claim.outcome is ClaimOutcome.UNKNOWN_OUTCOME:
+                uncertain.append((call, claim))
+
+        if uncertain:
+            unknown_ids: list[str] = []
+            for call, claim in uncertain:
+                if claim.outcome is ClaimOutcome.ALREADY_CLAIMED:
+                    unknown_result = self._unknown_outcome_result(call)
+                    await self._persistence.complete_tool_call(
+                        call.id, unknown_result, holder=self._holder
+                    )
+                else:
+                    assert claim.result is not None
+                    unknown_result = claim.result
+                self._emit(
+                    EventType.TOOL_UNKNOWN_OUTCOME,
+                    state,
+                    step=step,
+                    tool_call_id=call.id,
+                    status=ToolResultStatus.UNKNOWN_OUTCOME.value,
+                    attributes={"tool": call.name, "reason": "unknown_outcome_after_crash"},
+                )
+                self._append_tool_message(state, call, unknown_result)
+                unknown_ids.append(call.id)
+            state.wait_for_approval(unknown_ids[0])
+            await self._checkpoint(state)
+            raise ManualInterventionRequired(state.conversation_id, tuple(unknown_ids))
+
+        for call in calls:
+            claim = claims[call.id]
+            if claim is None:
+                result = await self._invoke_tool(state, call, step, deadline_at, approvals)
+            elif claim.outcome in (
+                ClaimOutcome.ALREADY_SUCCEEDED,
+                ClaimOutcome.ALREADY_FAILED,
+            ):
+                assert claim.result is not None
+                result = claim.result
+                self._emit(
+                    EventType.TOOL_COMPLETED,
+                    state,
+                    step=step,
+                    tool_call_id=call.id,
+                    status=result.status.value,
+                    error_code=result.error.code if result.error is not None else None,
+                    attributes={
+                        "tool": call.name,
+                        "truncated": result.truncated,
+                        "recovered": True,
+                    },
+                )
+            elif claim.outcome is ClaimOutcome.ALREADY_CLAIMED:
+                # side_effect=none：只读、确定性工具可崩溃后重试（attempts += 1）
+                await self._persistence.reclaim_tool_call(call.id, holder=self._holder)
+                result = await self._invoke_tool(
+                    state, call, step, deadline_at, approvals, preclaimed=True
+                )
+            else:
+                raise PersistenceError(
+                    f"tool_call {call.id!r} 的 claim 未能处理: {claim.outcome.value}"
+                )
+            self._append_tool_message(state, call, result)
+            await self._checkpoint(state)
+
+    @staticmethod
+    def _unknown_outcome_result(call: ToolCall) -> ToolResult:
+        return ToolResult(
+            call_id=call.id,
+            status=ToolResultStatus.UNKNOWN_OUTCOME,
+            error=ToolError.of(
+                ErrorCode.EXECUTION_FAILED,
+                "工具调用在执行过程中崩溃，结果未知，可能已产生副作用；不自动重放，需人工确认",
+            ),
+            metadata={"reason": "unknown_outcome", "requires_manual_review": True},
+        )
 
     # ---- 外部调用 ---------------------------------------------------------
 
@@ -346,6 +590,8 @@ class DefaultAgentLoop:
         step: int,
         deadline_at: datetime | None,
         approvals: list[Approval],
+        *,
+        preclaimed: bool = False,
     ) -> ToolResult:
         """策略判定 →（必要时审批）→ claim → 执行 → complete → 返回结果。
 
@@ -379,13 +625,21 @@ class DefaultAgentLoop:
             else:
                 if decision is not None and decision.decision is PolicyDecision.ALLOW:
                     result = await self._execute_with_claim(
-                        state, call, step, deadline_at, approvals
+                        state, call, step, deadline_at, approvals, preclaimed=preclaimed
                     )
                 elif decision is not None and decision.decision is PolicyDecision.REQUIRE_APPROVAL:
-                    result = await self._approval_round(state, call, step, deadline_at, approvals)
+                    result = await self._approval_round(
+                        state, call, step, deadline_at, approvals, preclaimed=preclaimed
+                    )
                 else:
                     # DENY 或未知工具：不会执行，不创建 claim；invoke 返回精确结果。
                     result = await self._safe_invoke(state, call, step, deadline_at, approvals)
+
+            if preclaimed:
+                assert self._holder is not None
+                # reclaim 后已有 CLAIMED 行；无论结果如何都要把最终结果写回 claim。
+                # 已经由 _execute_with_claim 完成的调用这里是相同结果的幂等 no-op。
+                await self._persistence.complete_tool_call(call.id, result, holder=self._holder)
 
         self._emit(
             EventType.TOOL_COMPLETED,
@@ -406,10 +660,24 @@ class DefaultAgentLoop:
         step: int,
         deadline_at: datetime | None,
         approvals: Sequence[Approval],
+        *,
+        preclaimed: bool = False,
     ) -> ToolResult:
         """只有 claim 返回 CLAIMED 才执行；已有终态结果直接复用，不重复执行。"""
         assert self._persistence is not None
         assert self._holder is not None
+        if preclaimed:
+            # 恢复时已 reclaim_tool_call：数据库里的 claim 已是 CLAIMED（attempts += 1）。
+            self._emit(
+                EventType.TOOL_CLAIMED,
+                state,
+                step=step,
+                tool_call_id=call.id,
+                attributes={"tool": call.name, "reclaimed": True},
+            )
+            result = await self._safe_invoke(state, call, step, deadline_at, approvals)
+            await self._persistence.complete_tool_call(call.id, result, holder=self._holder)
+            return result
         now = to_iso(self._now())
         record = ToolCallRecord(
             call_id=call.id,
@@ -494,6 +762,8 @@ class DefaultAgentLoop:
         step: int,
         deadline_at: datetime | None,
         approvals: list[Approval],
+        *,
+        preclaimed: bool = False,
     ) -> ToolResult:
         tool = self._tools.get(call.name)
         if tool is None:  # 策略刚确认过工具存在，这里只做防御
@@ -561,7 +831,9 @@ class DefaultAgentLoop:
             )
             await self._checkpoint(state)
             if self._persistence is not None:
-                return await self._execute_with_claim(state, call, step, deadline_at, approvals)
+                return await self._execute_with_claim(
+                    state, call, step, deadline_at, approvals, preclaimed=preclaimed
+                )
             return await self._safe_invoke(state, call, step, deadline_at, approvals)
 
         self._emit(

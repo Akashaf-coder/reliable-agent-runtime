@@ -182,6 +182,9 @@ class _StubPersistence:
     async def append_events(self, events: Sequence[RuntimeEvent]) -> None:
         return None
 
+    async def lookup_claim(self, call_id: str) -> ClaimResult | None:
+        return None
+
     async def claim_tool_call(self, record: ToolCallRecord, *, holder: str) -> ClaimResult:
         return ClaimResult(outcome=ClaimOutcome.CLAIMED, record=record)
 
@@ -223,6 +226,7 @@ def test_protocol_requires_all_v05_methods() -> None:
         "load",
         "commit",
         "append_events",
+        "lookup_claim",
         "claim_tool_call",
         "complete_tool_call",
         "reclaim_tool_call",
