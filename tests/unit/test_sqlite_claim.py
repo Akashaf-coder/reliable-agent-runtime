@@ -41,13 +41,15 @@ def _record(
     state: ToolCallState = ToolCallState.CLAIMED,
     run_id: str = RUN,
     attempts: int = 0,
+    args_digest: str = "a" * 64,
+    tool_name: str = "read_file",
 ) -> ToolCallRecord:
     now = to_iso(utc_now())
     return ToolCallRecord(
         call_id=call_id,
         run_id=run_id,
-        tool_name="read_file",
-        args_digest="a" * 64,
+        tool_name=tool_name,
+        args_digest=args_digest,
         state=state,
         created_at=now,
         updated_at=now,
@@ -367,3 +369,15 @@ async def test_list_approvals_isolated_per_run(tmp_path: Path) -> None:
 
     assert await persistence.list_approvals(RUN) == (first,)
     assert await persistence.list_approvals("run_2") == (second,)
+
+
+async def test_claim_same_call_id_with_different_args_is_rejected(tmp_path: Path) -> None:
+    persistence, _ = await _setup(tmp_path)
+    await persistence.claim_tool_call(_record(), holder=HOLDER)
+
+    with pytest.raises(PersistentStateError, match="不一致"):
+        await persistence.claim_tool_call(_record(args_digest="b" * 64), holder=HOLDER)
+    with pytest.raises(PersistentStateError, match="不一致"):
+        await persistence.claim_tool_call(_record(tool_name="search_text"), holder=HOLDER)
+    row = _raw(tmp_path, "SELECT args_digest, state FROM tool_call WHERE call_id = 'call_1'")[0]
+    assert row["args_digest"] == "a" * 64 and row["state"] == "CLAIMED"

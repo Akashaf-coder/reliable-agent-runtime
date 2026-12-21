@@ -18,7 +18,7 @@ from reliable_agent.domain.context import PolicyContext, ToolContext
 from reliable_agent.domain.digest import stable_digest
 from reliable_agent.domain.errors import DomainValidationError, ErrorCode, ToolError
 from reliable_agent.domain.messages import ToolCall
-from reliable_agent.domain.policy import PolicyDecision
+from reliable_agent.domain.policy import PolicyDecision, PolicyResult
 from reliable_agent.domain.protocols import Policy, Sandbox
 from reliable_agent.domain.tools import Tool, ToolResult, ToolResultStatus
 
@@ -78,12 +78,20 @@ class InMemoryToolRegistry:
 
     # ---- 执行 -------------------------------------------------------------
 
+    async def preflight(self, call: ToolCall, ctx: ToolContext) -> PolicyResult | None:
+        """只做策略判定，不执行工具；未知工具返回 None。
+
+        AgentLoop 在持久化模式下用它在 claim 之前确认"是否会真正执行"。
+        实际执行仍走 `invoke`（并再次经过策略判定），这里不构成第二个执行入口。
+        """
+        self._check_tool_context(call, ctx)
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return None
+        return await self._policy.evaluate(call, self._policy_context(tool, call, ctx))
+
     async def invoke(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
-        if ctx.tool_call_id != call.id:
-            raise DomainValidationError(
-                "ToolContext.tool_call_id 必须与 ToolCall.id 一致，"
-                f"收到 {ctx.tool_call_id!r} 与 {call.id!r}"
-            )
+        self._check_tool_context(call, ctx)
 
         tool = self._tools.get(call.name)
         if tool is None:
@@ -125,6 +133,14 @@ class InMemoryToolRegistry:
             )
 
         return await tool.execute(call.arguments, ctx)
+
+    @staticmethod
+    def _check_tool_context(call: ToolCall, ctx: ToolContext) -> None:
+        if ctx.tool_call_id != call.id:
+            raise DomainValidationError(
+                "ToolContext.tool_call_id 必须与 ToolCall.id 一致，"
+                f"收到 {ctx.tool_call_id!r} 与 {call.id!r}"
+            )
 
     def _policy_context(self, tool: Tool, call: ToolCall, ctx: ToolContext) -> PolicyContext:
         return PolicyContext(

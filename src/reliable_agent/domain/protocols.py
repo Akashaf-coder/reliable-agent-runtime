@@ -114,6 +114,10 @@ class ToolRegistry(Protocol):
     """工具注册与分发（规范 §6.3）。
 
     对外只暴露 `invoke` 这一个执行入口——策略门控在这里发生，调用方无法绕过。
+
+    `preflight` 只做策略判定、绝不执行工具（未知工具返回 None）。持久化循环用它在
+    claim 之前判断是否会真正执行：DENY/未知工具不 claim，REQUIRE_APPROVAL 先审批，
+    ALLOW 才 claim → invoke。`invoke` 仍会重新判定策略（唯一执行入口不绕过 Policy）。
     """
 
     def register(self, tool: Tool) -> None: ...
@@ -123,6 +127,8 @@ class ToolRegistry(Protocol):
     def schemas(self) -> Sequence[Mapping[str, Any]]: ...
 
     async def invoke(self, call: ToolCall, ctx: ToolContext) -> ToolResult: ...
+
+    async def preflight(self, call: ToolCall, ctx: ToolContext) -> PolicyResult | None: ...
 
 
 @runtime_checkable

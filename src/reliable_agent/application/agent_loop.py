@@ -37,13 +37,20 @@ from reliable_agent.domain.approval import (
     ApprovalDecision,
     ApprovalRequest,
 )
-from reliable_agent.domain.context import CancelToken, ToolContext, ToolRuntimeConfig
+from reliable_agent.domain.context import (
+    CancelToken,
+    ToolCallRecord,
+    ToolContext,
+    ToolRuntimeConfig,
+)
 from reliable_agent.domain.context_engine import ContextBudget, ContextEngine
 from reliable_agent.domain.digest import stable_digest
-from reliable_agent.domain.errors import ErrorCode, ProviderError, ToolError
+from reliable_agent.domain.errors import ErrorCode, PersistenceError, ProviderError, ToolError
 from reliable_agent.domain.events import EventType, RuntimeEvent
 from reliable_agent.domain.ids import new_id, to_iso
 from reliable_agent.domain.messages import Message, ModelRequest, ModelResponse, ToolCall
+from reliable_agent.domain.persistence import ClaimOutcome, Persistence
+from reliable_agent.domain.policy import PolicyDecision
 from reliable_agent.domain.protocols import (
     ApprovalProvider,
     ConversationGuard,
@@ -53,11 +60,13 @@ from reliable_agent.domain.protocols import (
 )
 from reliable_agent.domain.state import (
     ConversationState,
+    LeaseLostError,
     RunLimits,
     RunNotActiveError,
     RunResult,
     RunStatus,
     RunTermination,
+    ToolCallState,
 )
 from reliable_agent.domain.tools import ToolResult, ToolResultStatus
 
@@ -95,6 +104,7 @@ class DefaultAgentLoop:
         approval_timeout_seconds: float = 300.0,
         context_engine: ContextEngine | None = None,
         context_budget: ContextBudget | None = None,
+        persistence: Persistence | None = None,
         now: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
     ) -> None:
@@ -121,6 +131,9 @@ class DefaultAgentLoop:
             raise ValueError("context_engine 需要 context_budget")
         self._context_engine = context_engine
         self._context_budget = context_budget
+        self._persistence = persistence
+        self._event_buffer: list[RuntimeEvent] = []
+        self._holder: str | None = None
         self._now = now or (lambda: datetime.now(UTC))
         self._monotonic = monotonic or time.monotonic
 
@@ -131,10 +144,18 @@ class DefaultAgentLoop:
 
         holder = f"{state.run_id}:{os.getpid()}:{new_id('h').split('_', 1)[1][:8]}"
         await self._guard.acquire(state.conversation_id, holder)
+        self._holder = holder
+        if self._persistence is not None:
+            # 上次失败运行留下的未提交事件不能混进本次运行。
+            self._event_buffer.clear()
 
         start_step = state.step
         tool_calls_made = 0
-        approvals: list[Approval] = []
+        approvals: list[Approval] = (
+            list(await self._persistence.list_approvals(state.run_id))
+            if self._persistence is not None
+            else []
+        )
         deadline_at = (
             self._now() + timedelta(seconds=limits.deadline_seconds)
             if limits.deadline_seconds is not None
@@ -144,25 +165,26 @@ class DefaultAgentLoop:
         try:
             self._enter_running(state)
             self._emit(EventType.RUN_STARTED, state, status=RunStatus.RUNNING.value)
+            await self._checkpoint(state)
 
             while True:
                 steps_used = state.step - start_step
                 if steps_used >= limits.max_steps:
-                    return self._finish(
+                    return await self._finish(
                         state,
                         RunTermination.MAX_STEPS,
                         steps=steps_used,
                         tool_calls=tool_calls_made,
                     )
                 if deadline_at is not None and self._now() >= deadline_at:
-                    return self._finish(
+                    return await self._finish(
                         state,
                         RunTermination.DEADLINE,
                         steps=steps_used,
                         tool_calls=tool_calls_made,
                     )
                 if self._cancel_token.is_set():
-                    return self._finish(
+                    return await self._finish(
                         state,
                         RunTermination.CANCELLED,
                         steps=steps_used,
@@ -174,9 +196,10 @@ class DefaultAgentLoop:
 
                 response = await self._call_model(state, step)
                 self._append_assistant_message(state, response)
+                await self._checkpoint(state)
 
                 if not response.tool_calls:
-                    return self._finish(
+                    return await self._finish(
                         state,
                         RunTermination.FINAL_ANSWER,
                         steps=state.step - start_step,
@@ -200,23 +223,28 @@ class DefaultAgentLoop:
                     if stop is not None:
                         # 不留悬空调用：补一条明确写着"未执行"的合成结果。
                         self._append_tool_message(state, call, self._skipped_result(call.id, stop))
+                        await self._checkpoint(state)
                         continue
 
                     result = await self._invoke_tool(state, call, step, deadline_at, approvals)
                     executed_here += 1
                     self._append_tool_message(state, call, result)
+                    await self._checkpoint(state)
 
                 tool_calls_made += executed_here
                 if stop is not None:
-                    return self._finish(
+                    return await self._finish(
                         state,
                         stop,
                         steps=state.step - start_step,
                         tool_calls=tool_calls_made,
                     )
 
+        except LeaseLostError:
+            # fencing 失败：停止并向上抛；不得当作普通工具失败继续执行或落终态。
+            raise
         except ProviderError as exc:
-            return self._finish(
+            return await self._finish(
                 state,
                 RunTermination.FAILED,
                 steps=state.step - start_step,
@@ -233,12 +261,13 @@ class DefaultAgentLoop:
                     status=RunTermination.CANCELLED.value,
                     attributes={"reason": "task cancellation"},
                 )
+                await self._checkpoint(state)
             raise
         except Exception as exc:  # 边界兜底：任何漏网异常都要落到 FAILED，不能留 RUNNING
             if state.is_terminal:
                 raise  # 已收尾后出错说明是收尾逻辑本身的问题，不要掩盖
             error = ToolError.of(ErrorCode.INTERNAL_ERROR, f"{type(exc).__name__}: {exc}")
-            return self._finish(
+            return await self._finish(
                 state,
                 RunTermination.FAILED,
                 steps=state.step - start_step,
@@ -247,7 +276,10 @@ class DefaultAgentLoop:
                 error_message=error.message,
             )
         finally:
-            await self._guard.release(state.conversation_id, holder)
+            try:
+                await self._guard.release(state.conversation_id, holder)
+            finally:
+                self._holder = None
 
     # ---- 外部调用 ---------------------------------------------------------
 
@@ -276,6 +308,7 @@ class DefaultAgentLoop:
             request_id=new_id("req"),
         )
         self._emit(EventType.MODEL_REQUESTED, state, step=step, request_id=request.request_id)
+        await self._checkpoint(state)
 
         started = self._monotonic()
         try:
@@ -314,10 +347,11 @@ class DefaultAgentLoop:
         deadline_at: datetime | None,
         approvals: list[Approval],
     ) -> ToolResult:
-        """三段式：先尝试执行；被策略挡下且原因是「需要审批」才进入审批环节。
+        """策略判定 →（必要时审批）→ claim → 执行 → complete → 返回结果。
 
-        第一次 `invoke` 不会执行工具（注册表在拒绝路径上直接返回），因此即便走审批，
-        工具也只会在批准后执行一次。
+        持久化模式下用 `preflight` 先判断会否真正执行：DENY/未知工具不 claim；
+        REQUIRE_APPROVAL 审批通过后才 claim；ALLOW 先 claim 再 invoke。
+        `persistence=None` 时保持 M1–M3 原路径（invoke 一次，必要时审批后再 invoke）。
         """
         self._emit(
             EventType.TOOL_PROPOSED,
@@ -326,12 +360,32 @@ class DefaultAgentLoop:
             tool_call_id=call.id,
             attributes={"tool": call.name},
         )
+        await self._checkpoint(state)
 
         started = self._monotonic()
-        result = await self._safe_invoke(state, call, step, deadline_at, approvals)
-
-        if _needs_approval(result):
-            result = await self._approval_round(state, call, step, deadline_at, approvals)
+        if self._persistence is None:
+            result = await self._safe_invoke(state, call, step, deadline_at, approvals)
+            if _needs_approval(result):
+                result = await self._approval_round(state, call, step, deadline_at, approvals)
+        else:
+            try:
+                decision = await self._tools.preflight(
+                    call, self._tool_context(state, call, step, deadline_at, approvals)
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # 与 _safe_invoke 的兜底口径一致
+                result = self._invoke_exception_result(call, exc)
+            else:
+                if decision is not None and decision.decision is PolicyDecision.ALLOW:
+                    result = await self._execute_with_claim(
+                        state, call, step, deadline_at, approvals
+                    )
+                elif decision is not None and decision.decision is PolicyDecision.REQUIRE_APPROVAL:
+                    result = await self._approval_round(state, call, step, deadline_at, approvals)
+                else:
+                    # DENY 或未知工具：不会执行，不创建 claim；invoke 返回精确结果。
+                    result = await self._safe_invoke(state, call, step, deadline_at, approvals)
 
         self._emit(
             EventType.TOOL_COMPLETED,
@@ -345,7 +399,7 @@ class DefaultAgentLoop:
         )
         return result
 
-    async def _safe_invoke(
+    async def _execute_with_claim(
         self,
         state: ConversationState,
         call: ToolCall,
@@ -353,7 +407,46 @@ class DefaultAgentLoop:
         deadline_at: datetime | None,
         approvals: Sequence[Approval],
     ) -> ToolResult:
-        ctx = ToolContext(
+        """只有 claim 返回 CLAIMED 才执行；已有终态结果直接复用，不重复执行。"""
+        assert self._persistence is not None
+        assert self._holder is not None
+        now = to_iso(self._now())
+        record = ToolCallRecord(
+            call_id=call.id,
+            run_id=state.run_id,
+            tool_name=call.name,
+            args_digest=stable_digest(dict(call.arguments)),
+            state=ToolCallState.CLAIMED,
+            created_at=now,
+            updated_at=now,
+            attempts=0,
+        )
+        claim = await self._persistence.claim_tool_call(record, holder=self._holder)
+        if claim.outcome is ClaimOutcome.CLAIMED:
+            self._emit(
+                EventType.TOOL_CLAIMED,
+                state,
+                step=step,
+                tool_call_id=call.id,
+                attributes={"tool": call.name},
+            )
+            result = await self._safe_invoke(state, call, step, deadline_at, approvals)
+            await self._persistence.complete_tool_call(call.id, result, holder=self._holder)
+            return result
+        if claim.result is not None:
+            # ALREADY_SUCCEEDED / ALREADY_FAILED / UNKNOWN_OUTCOME：使用存储结果。
+            return claim.result
+        raise PersistenceError(f"tool_call {call.id!r} 已处于 {claim.outcome.value}，拒绝重复执行")
+
+    def _tool_context(
+        self,
+        state: ConversationState,
+        call: ToolCall,
+        step: int,
+        deadline_at: datetime | None,
+        approvals: Sequence[Approval],
+    ) -> ToolContext:
+        return ToolContext(
             run_id=state.run_id,
             conversation_id=state.conversation_id,
             step=step,
@@ -367,18 +460,32 @@ class DefaultAgentLoop:
             event_sink=self._events,
             approvals=tuple(approvals),
         )
+
+    @staticmethod
+    def _invoke_exception_result(call: ToolCall, exc: Exception) -> ToolResult:
+        return ToolResult.failure(
+            call.id,
+            ToolError.of(
+                ErrorCode.INTERNAL_ERROR,
+                f"工具调用失败: {type(exc).__name__}: {exc}",
+            ),
+        )
+
+    async def _safe_invoke(
+        self,
+        state: ConversationState,
+        call: ToolCall,
+        step: int,
+        deadline_at: datetime | None,
+        approvals: Sequence[Approval],
+    ) -> ToolResult:
+        ctx = self._tool_context(state, call, step, deadline_at, approvals)
         try:
             return await self._tools.invoke(call, ctx)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # 单条工具失败不中断循环
-            return ToolResult.failure(
-                call.id,
-                ToolError.of(
-                    ErrorCode.INTERNAL_ERROR,
-                    f"工具调用失败: {type(exc).__name__}: {exc}",
-                ),
-            )
+            return self._invoke_exception_result(call, exc)
 
     async def _approval_round(
         self,
@@ -423,20 +530,24 @@ class DefaultAgentLoop:
             },
         )
 
+        await self._checkpoint(state)
+
         decision, reason = await self._ask(request)
         state.resolve_approval()
 
         if decision is ApprovalDecision.APPROVED:
-            approvals.append(
-                Approval(
-                    approval_id=request.approval_id,
-                    run_id=state.run_id,
-                    tool_call_id=call.id,
-                    args_digest=request.args_digest,
-                    scope=request.scope,
-                    granted_at=to_iso(self._now()),
-                )
+            approval = Approval(
+                approval_id=request.approval_id,
+                run_id=state.run_id,
+                tool_call_id=call.id,
+                args_digest=request.args_digest,
+                scope=request.scope,
+                granted_at=to_iso(self._now()),
             )
+            approvals.append(approval)
+            if self._persistence is not None:
+                assert self._holder is not None
+                await self._persistence.record_approval(approval, holder=self._holder)
             self._emit(
                 EventType.TOOL_APPROVED,
                 state,
@@ -448,6 +559,9 @@ class DefaultAgentLoop:
                     "digest_prefix": request.digest_prefix,
                 },
             )
+            await self._checkpoint(state)
+            if self._persistence is not None:
+                return await self._execute_with_claim(state, call, step, deadline_at, approvals)
             return await self._safe_invoke(state, call, step, deadline_at, approvals)
 
         self._emit(
@@ -463,6 +577,7 @@ class DefaultAgentLoop:
                 "digest_prefix": request.digest_prefix,
             },
         )
+        await self._checkpoint(state)
         return ToolResult(
             call_id=call.id,
             status=ToolResultStatus.DENIED,
@@ -575,7 +690,7 @@ class DefaultAgentLoop:
 
     # ---- 收尾 -------------------------------------------------------------
 
-    def _finish(
+    async def _finish(
         self,
         state: ConversationState,
         termination: RunTermination,
@@ -600,6 +715,7 @@ class DefaultAgentLoop:
                     "tool_calls": tool_calls,
                 },
             )
+        await self._checkpoint(state)
         return RunResult(
             run_id=state.run_id,
             conversation_id=state.conversation_id,
@@ -645,7 +761,7 @@ class DefaultAgentLoop:
         error_code: ErrorCode | None = None,
         attributes: Mapping[str, Any] | None = None,
     ) -> None:
-        if self._events is None:
+        if self._events is None and self._persistence is None:
             return
         event = RuntimeEvent(
             event_id=new_id("evt"),
@@ -661,10 +777,28 @@ class DefaultAgentLoop:
             error_code=error_code,
             attributes=dict(attributes or {}),
         )
-        try:
-            self._events.emit(event)
-        except Exception:  # 追踪后端失败不得改变业务结果（规范 §6.8）
-            logger.warning("事件写入失败，已忽略", exc_info=True)
+        if self._persistence is not None:
+            self._event_buffer.append(event)
+        if self._events is not None:
+            try:
+                self._events.emit(event)
+            except Exception:  # 追踪后端失败不得改变业务结果（规范 §6.8）
+                logger.warning("事件写入失败，已忽略", exc_info=True)
+
+    async def _checkpoint(self, state: ConversationState) -> None:
+        """把状态与自上次 checkpoint 以来的事件原子提交（ADR-0008 §4）。"""
+        if self._persistence is None:
+            return
+        if self._holder is None:
+            raise RuntimeError("没有活动租约，不能 checkpoint")
+        version = await self._persistence.commit(
+            state,
+            state.version,
+            tuple(self._event_buffer),
+            holder=self._holder,
+        )
+        state.version = version
+        self._event_buffer.clear()
 
 
 # ---- 模块级工具函数 -------------------------------------------------------

@@ -462,6 +462,14 @@ class SqlitePersistence:
             ).fetchone()
             if row is not None:
                 existing = _record_from_row(row)
+                if (
+                    existing.run_id != record.run_id
+                    or existing.tool_name != record.tool_name
+                    or existing.args_digest != record.args_digest
+                ):
+                    raise PersistentStateError(
+                        f"tool_call {record.call_id!r} 已存在，但 run/tool/args_digest 不一致"
+                    )
                 outcome = _claim_outcome_for(existing.state)
                 result = None
                 if outcome in (

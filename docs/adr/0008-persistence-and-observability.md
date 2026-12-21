@@ -227,6 +227,11 @@ class Persistence(Protocol):
     `ALREADY_SUCCEEDED`/`ALREADY_FAILED` 直接用 `result_json` 构造结果，不重复执行。
   - 执行后 `complete_tool_call(call_id, result, holder)`，再把 tool 消息追加到 state 并 checkpoint。
   - 审批批准后先 `record_approval(Approval, holder)`，再 claim/执行。
+- **实现补充（M4-T5）**：`ToolRegistry` 协议新增只读 `preflight(call, ctx) -> PolicyResult | None`，
+  只做策略判定、绝不执行工具（未知工具返回 None）。持久化循环用它在 claim 之前判断会否真正执行：
+  `ALLOW` → claim → invoke；`REQUIRE_APPROVAL` → 审批 → `record_approval` → claim → invoke；
+  `DENY`/未知工具 → 不创建 claim，由 `invoke` 返回精确拒绝结果。`invoke` 仍是唯一执行入口并会
+  重新判定 Policy；`persistence=None` 保持原路径。
 - 发生 `LeaseLostError` 时循环停止并向上抛出（**不得**把它当成普通工具失败继续执行）；
   内存中的未提交状态不是权威状态，恢复以最后一次 commit 为准。
 - 事件顺序与非持久化路径保持一致（意图事件先于结果事件）。
