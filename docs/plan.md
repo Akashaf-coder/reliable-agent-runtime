@@ -1256,9 +1256,19 @@ $ uv run pytest -q               761 passed
 
 ### 4.5 M6 Skills 扩展（stretch，已批准最小范围）
 
-- 触发条件：M4 已关闭 + M5 交付后启动（用户要求全部开发计划）。
-- 范围：只做 Skills 动态加载与版本/信任边界；MCP/subagent/FastAPI 不纳入本次（后续按需求）。
+**状态：✅ M6 完成（2026-12-21，项目全部开发计划关闭）**
 
+| 工单 | 内容 | 结果 |
+|---|---|---|
+| M6-T1 | Skills 领域类型 + FileSkillLoader | `Skill`（name/description/version/content/source/sha256）、frontmatter 校验、排序、大小上限、路径/符号链接边界 | ✅ |
+| M6-T2 | 信任过滤 + 上下文注入 | `SkillsInstructionsLoader` 只注入 `[skills] trusted` 列名技能，与根 `AGENTS.md` 组合；计入上下文预算；不改核心循环 | ✅ |
+| M6-T3 | AgentService/配置 + 动态加载 | `[skills] enabled=false/dir/trusted/max_bytes`、`RAR_SKILLS_ENABLED`；每次 prepare 重新加载（版本变更即生效） | ✅ |
+| M6-T4 | 测试、规范 v0.7、发布文档 | `test_skills.py` 10 条；`docs/release.md` 干净环境复现、已知限制、发布说明；项目版本 0.6.0 | ✅ |
+
+**M6 关键决定（ADR-0010）**：技能是只读 markdown 指令包（无脚本执行）；默认 disabled + 显式 trusted
+才注入；未信任/非法/越界/符号链接/非 UTF-8/超限技能报错或忽略；MCP/Subagent/FastAPI 明确不纳入
+本次（按原 §4.4 最小范围）。Skill 内容追加到项目 instructions（`## Skill: name@version`），
+source 记录版本、sha256 记录内容；运行时重新加载实现动态更新。
 ## 5. 风险登记
 
 | 风险 | 影响 | 缓解 |
@@ -1273,10 +1283,9 @@ $ uv run pytest -q               761 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1、M2、M3、M4 完成（2026-12-21）**，
+当前进度：**M1–M6 全部完成（2026-12-21），项目开发计划关闭**，
 仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-761 个测试，规范 v0.6（M5 回写）。
-ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
+771 个测试，规范 v0.7。MCP/Subagent/FastAPI 为明确的后续非范围（ADR-0010）。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
 2. ~~执行 T1，产出可运行的脚手架与 CI~~ → 已完成，证据见 §3.3。
@@ -1313,7 +1322,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 33. ~~M4-T7（可观测性：脱敏与 runs 查看器）~~ → 已完成，证据见 §4.3。
 34. ~~M4-T8（崩溃点故障注入、规范 v0.5、关闭 M4）~~ → 已完成，M4 关闭，证据见 §4.3。
 35. ~~M5-T1…T5（Coding Agent 闭环）~~ → 已完成，M5 关闭，证据见 §4.4。
-36. **下一步：M6 Skills（最小范围）**。
+36. ~~M6-T1…T4（Skills 最小范围、规范 v0.7、发布文档）~~ → 已完成，M6 关闭，项目全部开发计划完成。
+37. **项目状态：M1–M6 关闭；后续无承诺范围**（MCP/Subagent/FastAPI 可在未来按需求另开 ADR）。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

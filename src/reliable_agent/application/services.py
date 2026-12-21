@@ -21,6 +21,7 @@ from reliable_agent.application.summarizer import DeterministicSummarizer
 from reliable_agent.application.token_estimator import HeuristicTokenEstimator
 from reliable_agent.application.tool_registry import InMemoryToolRegistry
 from reliable_agent.config import ConfigError, Settings
+from reliable_agent.domain.context_engine import ProjectInstructionsLoader
 from reliable_agent.domain.events import RuntimeEvent
 from reliable_agent.domain.ids import new_id, to_iso, utc_now
 from reliable_agent.domain.messages import Message
@@ -40,6 +41,7 @@ from reliable_agent.infrastructure.persistence import (
 )
 from reliable_agent.infrastructure.providers.openai_compat import OpenAICompatibleProvider
 from reliable_agent.infrastructure.sandbox import UnavailableSandbox
+from reliable_agent.infrastructure.skills import FileSkillLoader, SkillsInstructionsLoader
 from reliable_agent.infrastructure.tools import (
     ApplyPatchTool,
     ReadFileTool,
@@ -101,12 +103,24 @@ class AgentService:
         self._last_test_results: tuple[dict[str, Any], ...] = ()
         self._tools = self._build_registry()
         self._read_roots = self._resolve_roots(settings.tools.read_roots)
+        instructions_loader: ProjectInstructionsLoader = FileInstructionsLoader(
+            self._workspace,
+            max_bytes=settings.context.project_instructions_max_bytes,
+        )
+        if settings.skills.enabled:
+            instructions_loader = SkillsInstructionsLoader(
+                skill_loader=FileSkillLoader(
+                    self._workspace,
+                    skills_dir=settings.skills.dir,
+                    max_bytes=settings.skills.max_bytes,
+                ),
+                base_loader=instructions_loader,
+                trusted=settings.skills.trusted,
+                max_bytes=settings.context.project_instructions_max_bytes,
+            )
         self._context_engine = DefaultContextEngine(
             estimator=HeuristicTokenEstimator(),
-            instructions_loader=FileInstructionsLoader(
-                self._workspace,
-                max_bytes=settings.context.project_instructions_max_bytes,
-            ),
+            instructions_loader=instructions_loader,
             artifact_store=FileArtifactStore(self._workspace / ".runtime" / "artifacts"),
             tool_schemas=self._tools.schemas,
             summarizer=DeterministicSummarizer(),

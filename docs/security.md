@@ -169,3 +169,8 @@ uv run pytest tests/failure_injection
   它会执行仓库里的测试代码（与 run_command 同一信任边界），不是容器沙箱。
 - Git 状态保护依赖本机 git；非 git fixture 用基线哈希；不防同进程恶意代码绕过工具直接写。
 - 仍无自动回滚/自动 commit；unified diff 不支持删除/重命名/二进制；Coding benchmark 为 FakeProvider 离线重放。
+
+### Skills 信任边界（M6，ADR-0010）
+
+- Skills 只是只读 markdown 指令；默认 `[skills] enabled=false`，且只有 `trusted` 显式列名的技能内容会注入上下文；未信任的技能不加载。
+- 拒绝符号链接、越界目录、非 UTF-8、非法 frontmatter 与超限文件。技能内容不能执行代码；仍视为操作者信任的说明，不覆盖工具输出不可信原则。

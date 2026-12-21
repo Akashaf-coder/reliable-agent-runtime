@@ -120,6 +120,10 @@ class PersistentStateError(PersistenceError):
     """持久化状态不允许本次操作（例如对已终态 claim 再次 complete）。"""
 
 
+class SkillError(DomainError):
+    """Skills 无法安全加载：格式非法、非 UTF-8、越界、符号链接或超限。"""
+
+
 class ManualInterventionRequired(DomainError):
     """恢复时发现结果未知的副作用调用：不自动重放，转人工处理（ADR-0008 §5）。"""
 

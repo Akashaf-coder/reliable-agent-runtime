@@ -11,7 +11,7 @@ import reliable_agent
 
 
 def test_package_importable() -> None:
-    assert reliable_agent.__version__ == "0.1.0"
+    assert reliable_agent.__version__ == "0.6.0"
 
 
 def test_version_matches_metadata() -> None:

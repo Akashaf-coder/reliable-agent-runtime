@@ -39,6 +39,7 @@ from reliable_agent.domain.errors import (
     ProjectInstructionsError,
     ProviderError,
     SchemaVersionError,
+    SkillError,
     ToolError,
     VersionConflict,
 )
@@ -55,6 +56,7 @@ from reliable_agent.domain.messages import (
 from reliable_agent.domain.persistence import ClaimOutcome, ClaimResult, Persistence
 from reliable_agent.domain.policy import PolicyDecision, PolicyReason, PolicyResult
 from reliable_agent.domain.risk import Risk, SideEffect
+from reliable_agent.domain.skills import Skill
 from reliable_agent.domain.state import (
     TERMINAL_STATUSES,
     TERMINATION_TO_STATUS,
@@ -121,6 +123,8 @@ __all__ = [
     "RuntimeEvent",
     "SchemaVersionError",
     "SideEffect",
+    "Skill",
+    "SkillError",
     "Summarizer",
     "SummaryFields",
     "TokenEstimator",

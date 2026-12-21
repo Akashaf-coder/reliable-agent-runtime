@@ -1,7 +1,7 @@
 # Reliable Agent Runtime 工程规范
 
 > 用途：作为产品需求、技术设计、Coding Agent 工作约定和里程碑验收的单一事实来源（SSOT）。  
-> 状态：Draft v0.6（2026-12-21，M5 完成后按 ADR 与实现回写）  
+> 状态：Draft v0.7（2026-12-21，M6 完成后按 ADR 与实现回写；M1–M6 全部关闭）  
 > 适用对象：项目维护者、贡献者、AI Coding Agent  
 > 实现语言：Python  
 > 更新规则：接口、范围或关键技术决策发生变化时，先更新本文或新增 ADR，再修改实现。
@@ -10,6 +10,7 @@
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| v0.7 | 2026-12-21 | M6 回写（ADR-0010）：Skills 只读 markdown 技能、版本/sha256、显式 trusted 信任边界、动态加载、发布文档 |
 | v0.6 | 2026-12-21 | M5 回写（ADR-0009）：Coding 工具 `apply_patch`/`run_tests`、WorkspaceGuard/Git 保护、plan/execute、真实 diff 与测试反馈、coding benchmark |
 | v0.5 | 2026-12-21 | M4 回写（ADR-0008）：SQLite schema/迁移、holder fencing 的 Persistence v0.5、checkpoint 与 claim/dedup、resume 与未知副作用、脱敏与 `rar runs` 查看器、持久化 opt-in 配置、崩溃故障注入 |
 | v0.4 | 2026-12-16 | M3 回写（ADR-0007）：token 估算器与预算、artifact 存储与引用、根 `AGENTS.md` 加载、`DefaultContextEngine`、确定性结构化摘要、锚点与保守降级、长上下文 benchmark |
@@ -822,7 +823,9 @@ reliable-agent-runtime/
 │       ├── 0005-run-termination.md
 │       ├── 0006-approval-protocol.md
 │       ├── 0007-context-compaction.md
-│       └── 0008-persistence-and-observability.md
+│       ├── 0008-persistence-and-observability.md
+│       ├── 0009-coding-agent-loop.md
+│       └── 0010-skills.md
 ├── src/reliable_agent/
 │   ├── domain/              # 实体、状态机、错误、事件、Protocol（仅标准库）
 │   │   ├── context.py
@@ -837,6 +840,7 @@ reliable-agent-runtime/
 │   │   ├── protocols.py
 │   │   ├── redaction.py
 │   │   ├── risk.py
+│   │   ├── skills.py
 │   │   ├── state.py
 │   │   └── tools.py
 │   ├── application/
@@ -864,6 +868,7 @@ reliable-agent-runtime/
 │   │   │   └── command.py
 │   │   ├── artifacts/             # 内容寻址 artifact 存储（M3）
 │   │   ├── instructions.py         # 根 AGENTS.md 加载（M3）
+│   │   ├── skills.py               # Skills 加载（M6）
 │   │   ├── persistence/           # schema/database/sqlite/guard（M4）
 │   │   └── sandbox/               # 协议与 UnavailableSandbox（M2）；容器适配器为可选 extra
 │   ├── benchmarks/
@@ -1026,6 +1031,20 @@ M1 只创建当前需要的目录，避免一次性生成空模块。
 - Subagent 具有明确任务、预算、可见工具和结构化交付，不共享可变全局状态。
 - 从干净环境可以复现示例、测试和 benchmark。
 - 发布包含版本说明、已知限制、安全边界和可追溯 benchmark 配置。
+
+### M6 实现回写（v0.7，ADR-0010）
+
+- 技能：`<workspace>/.skills/<name>/SKILL.md`，frontmatter 必填 `name`（kebab-case 且与目录名一致）、
+  `description`、`version`，其余为只读 markdown 正文；不含可执行脚本。`Skill` 记录 source 与 sha256。
+- `FileSkillLoader`：每次上下文构建重新读取；缺失目录返回空；拒绝非法 frontmatter/未知字段、名称不一致、
+  符号链接、越界目录、非 UTF-8、超过 `max_bytes`。`SkillsInstructionsLoader` 只注入显式 `[skills] trusted`
+  列名的技能，以 `## Skill: name@version` 追加到根 `AGENTS.md` 项目指令（source/sha256/size 进上下文 manifest）；
+  未信任技能永不注入。核心 `AgentLoop` 不变。
+- 配置：`[skills] enabled = false`（默认）、`dir = ".skills"`、`trusted = []`、`max_bytes = 64000`；
+  `RAR_SKILLS_ENABLED` 可启用；`AgentService` 按配置装配 loader，默认关闭。
+- 明确非范围：MCP 适配、Subagent、FastAPI 服务（原 plan §4.4/§4.5 约定本次仅 Skills；后续按需求另开 ADR）。
+- 发布：版本 0.6.0；`docs/release.md` 提供干净环境复现、验收命令、已知限制与发布检查清单；
+  `examples/skills/release-notes/SKILL.md` 是格式示例。
 
 ## 14. 测试策略
 
@@ -1407,6 +1426,11 @@ path = ".runtime/state.db"   # 相对 workspace
 [coding]
 mode = "execute"             # "plan" 只注册只读工具
 # test_command = ["python3", "-m", "pytest", "-q"]
+
+[skills]
+enabled = false
+# trusted = ["release-notes"]  # 仅显式信任的技能内容会注入上下文
+# dir = ".skills"               # <workspace>/.skills/<name>/SKILL.md
 
 # M4 的 tracing 脱敏默认开启（max_string_length=500）；暂无单独配置键。
 ```

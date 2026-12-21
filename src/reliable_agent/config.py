@@ -45,6 +45,7 @@ _ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     "RAR_PERSISTENCE_PATH": ("persistence", "path"),
     "RAR_PERSISTENCE_ENABLED": ("persistence", "enabled"),
     "RAR_CODING_MODE": ("coding", "mode"),
+    "RAR_SKILLS_ENABLED": ("skills", "enabled"),
 }
 _API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
 
@@ -152,6 +153,17 @@ class CodingSettings(BaseModel):
         return self
 
 
+class SkillsSettings(BaseModel):
+    """Skills 加载与信任边界（M6，ADR-0010）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    dir: str = Field(default=".skills", min_length=1)
+    trusted: list[str] = Field(default_factory=list)
+    max_bytes: int = Field(default=64_000, ge=1)
+
+
 class ToolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -185,6 +197,7 @@ class Settings(BaseModel):
     context: ContextSettings = Field(default_factory=ContextSettings)
     persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
     coding: CodingSettings = Field(default_factory=CodingSettings)
+    skills: SkillsSettings = Field(default_factory=SkillsSettings)
 
     # ---- 加载 -------------------------------------------------------------
 
