@@ -15,6 +15,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [docs/project-introduction.md](docs/project-introduction.md) | 详细项目介绍：背景、架构、核心能力、快速开始、限制与扩展 |
 | [docs/engineering-spec.md](docs/engineering-spec.md) | 工程规范（需求、契约、验收的单一事实源） |
 | [docs/architecture.md](docs/architecture.md) | 分层架构、运行时序、状态机、需求分解矩阵 |
 | [docs/plan.md](docs/plan.md) | 里程碑范围承诺、M1 工单拆分、风险登记 |
@@ -120,15 +121,17 @@ command_allowlist = ["ls", "cat", "wc"]
 
 未知字段、越界数值、配置文件里的 `api_key` 都会**直接报错并指出字段**，不会静默取默认值。
 
-## 已知限制（M1 范围）
+## 已知限制（当前）
 
-- 流式未实现：`ModelProvider.stream()` 显式抛 `NotImplementedError`（ADR-0003 §4）。
-- 审批仅进程内：等待审批时进程退出即丢失，不能跨进程恢复（M4 解决）。
-- 沙箱只有接口与探测：M2 未提供容器实现，`[sandbox] required` 在不可用时显式失败。
-- 无持久化：会话只在内存里，进程退出即丢失，M4 接入 SQLite。
-- 工具：`read_file` / `search_text` 默认可用；`run_command` 需显式配置（白名单 + 中风险允许）。
-- 命令工具不是沙箱：参数守卫只能拒绝绝对路径与 `..`，工作区内指向外部的软链仍可能被读到（M2 引入容器）。
-- 上下文未做预算与压缩：超长会话会在 M3 处理。
+完整列表与解释见 [docs/project-introduction.md](docs/project-introduction.md) 与 [docs/release.md](docs/release.md)：
+
+- 真实模型端点 smoke 未在 CI 执行（无密钥）；CI 用 FakeProvider 确定性 benchmark。
+- 流式未实现：`ModelProvider.stream()` 显式抛 `NotImplementedError`（ADR-0003）。
+- SQLite 持久化默认关闭（`[persistence] enabled=true` / `rar ask --persist` 启用）；`tool_call.call_id` 为全局主键（跨 run 复用需唯一）。
+- 未知副作用只停止并标 `WAITING_APPROVAL`，无自动重放/人工解除命令；SQLite 文件含明文会话，脱敏为 best-effort。
+- 无容器沙箱；`run_command`/`run_tests` 是同一信任边界，执行仓库代码需审批/预批准。
+- `apply_patch` 不支持删除/重命名/二进制，无自动回滚或 git commit；resume 不持久化 workspace 基线。
+- MCP / Subagent / FastAPI 不纳入本次 M6 最小范围（后续按需求另开 ADR）。
 
 ## 目录
 
@@ -136,7 +139,7 @@ command_allowlist = ["ls", "cat", "wc"]
 docs/                        工程规范、架构、计划、ADR
 src/reliable_agent/domain/        纯领域层（只依赖标准库）
 src/reliable_agent/application/   循环、策略、注册表、装配
-src/reliable_agent/infrastructure/ Provider 与工具实现
+src/reliable_agent/infrastructure/ Provider、工具、SQLite 持久化、Skills 实现
 src/reliable_agent/interfaces/    CLI
 src/reliable_agent/benchmarks/    case 模型与离线 runner
 benchmarks/cases/            benchmark case（YAML）
