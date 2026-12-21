@@ -34,6 +34,7 @@ from reliable_agent.domain.errors import (
 from reliable_agent.domain.events import RuntimeEvent
 from reliable_agent.domain.messages import Message, Role
 from reliable_agent.domain.persistence import ClaimOutcome, ClaimResult
+from reliable_agent.domain.redaction import redact_event
 from reliable_agent.domain.state import (
     ConversationBusyError,
     ConversationState,
@@ -312,7 +313,8 @@ class SqlitePersistence:
 
     @staticmethod
     def _insert_events(connection: sqlite3.Connection, events: Sequence[RuntimeEvent]) -> None:
-        for event in events:
+        for original in events:
+            event = redact_event(original)
             connection.execute(
                 "INSERT INTO event (event_id, conversation_id, run_id, event_type, timestamp, "
                 "step_id, tool_call_id, model_request_id, status, duration_ms, error_code, "

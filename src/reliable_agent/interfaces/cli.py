@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import NoReturn
 
@@ -17,12 +18,18 @@ import typer
 from reliable_agent.application.approvers import DenyAllApprover, InteractiveApprover
 from reliable_agent.application.event_sinks import InMemoryEventSink
 from reliable_agent.application.resume import ResumeOutcome
+from reliable_agent.application.run_viewer import (
+    RunViewer,
+    render_detail,
+    render_summary,
+)
 from reliable_agent.application.services import AgentService, format_event
 from reliable_agent.benchmarks.case import load_case
 from reliable_agent.benchmarks.runner import run_case
 from reliable_agent.config import ConfigError, Settings
 from reliable_agent.domain.errors import DomainError
 from reliable_agent.domain.protocols import ApprovalProvider
+from reliable_agent.domain.redaction import redact_event
 from reliable_agent.domain.state import RunLimits, RunResult, RunTermination
 
 app = typer.Typer(
@@ -76,7 +83,77 @@ def _echo_events(events: InMemoryEventSink) -> None:
     typer.echo("")
     typer.echo("事件:")
     for event in events.events:
-        typer.echo(f"  {format_event(event)}")
+        # 显示前也脱敏：某个 sink 可能未包装 RedactingEventSink。
+        typer.echo(f"  {format_event(redact_event(event))}")
+
+
+def _viewer_path(settings: Settings, workspace: Path) -> Path:
+    path = Path(settings.persistence.path)
+    if not path.is_absolute():
+        path = workspace / path
+    return path.resolve()
+
+
+runs_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="查看 SQLite 中持久化的运行记录（只读，不修改状态）。",
+)
+app.add_typer(runs_app, name="runs")
+
+
+@runs_app.command("list")
+def runs_list(
+    workspace: Path = typer.Option(
+        Path(), "--workspace", "-w", help="工作区（解析 persistence.path）"
+    ),
+    config: Path | None = typer.Option(None, "--config", help="配置文件路径"),
+    limit: int = typer.Option(20, "--limit", min=1, help="最多列出多少条"),
+    json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
+) -> None:
+    """列出最近的持久化运行摘要。"""
+    settings = _load_settings(config)
+    viewer = RunViewer(_viewer_path(settings, workspace))
+    try:
+        summaries = asyncio.run(viewer.list_runs(limit=limit))
+    except (DomainError, ValueError) as exc:
+        _fail(f"读取运行记录失败：{exc}")
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {"runs": [summary.to_dict() for summary in summaries]},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    if not summaries:
+        typer.echo("没有运行记录。")
+        return
+    for summary in summaries:
+        typer.echo(render_summary(summary))
+
+
+@runs_app.command("show")
+def runs_show(
+    identifier: str = typer.Argument(..., help="conversation_id 或 run_id"),
+    workspace: Path = typer.Option(
+        Path(), "--workspace", "-w", help="工作区（解析 persistence.path）"
+    ),
+    config: Path | None = typer.Option(None, "--config", help="配置文件路径"),
+    json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
+) -> None:
+    """按时间线显示一个运行的步骤、耗时、审批与压缩记录。"""
+    settings = _load_settings(config)
+    viewer = RunViewer(_viewer_path(settings, workspace))
+    try:
+        detail = asyncio.run(viewer.get_run(identifier))
+    except DomainError as exc:
+        _fail(f"读取运行记录失败：{exc}")
+    if json_output:
+        typer.echo(json.dumps(detail.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        typer.echo(render_detail(detail))
 
 
 @app.command()

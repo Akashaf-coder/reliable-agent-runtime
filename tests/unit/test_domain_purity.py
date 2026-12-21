@@ -65,6 +65,7 @@ def test_domain_module_count_is_intentional() -> None:
         "persistence.py",
         "policy.py",
         "protocols.py",
+        "redaction.py",
         "risk.py",
         "state.py",
         "tools.py",

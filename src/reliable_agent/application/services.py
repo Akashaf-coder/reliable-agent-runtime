@@ -12,7 +12,7 @@ from pathlib import Path
 from reliable_agent.application.agent_loop import DefaultAgentLoop
 from reliable_agent.application.context_engine import DefaultContextEngine
 from reliable_agent.application.conversation_guard import InMemoryConversationGuard
-from reliable_agent.application.event_sinks import NullEventSink
+from reliable_agent.application.event_sinks import NullEventSink, RedactingEventSink
 from reliable_agent.application.policy import StaticRiskPolicy
 from reliable_agent.application.resume import ResumeOutcome, resume_conversation
 from reliable_agent.application.summarizer import DeterministicSummarizer
@@ -60,7 +60,8 @@ class AgentService:
             raise ConfigError(f"工作区不存在或不是目录: {workspace}")
         self._settings = settings
         self._workspace = workspace.resolve()
-        self._events: EventSink = events or NullEventSink()
+        # 实时观察者同样先脱敏（持久化边界还会再脱敏一次作防御）。
+        self._events: EventSink = RedactingEventSink(events or NullEventSink())
         if persistence is not None:
             self._persistence: SqlitePersistence | None = persistence
         elif settings.persistence.enabled:

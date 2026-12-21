@@ -286,6 +286,11 @@ CLI：`rar ask --persist`（或配置启用）写入 SQLite；`rar resume <conve
     步骤、模型/工具耗时、审批事件、compaction manifest、终止原因）；支持 `--json`。
   - 查看器只读已持久化的 `event`/`run_state`/`tool_call`/`approval` 表；不修改状态。
 - 文档：`docs/security.md` 增加 SQLite 文件保护、备份/迁移说明、查看器脱敏口径。
+- **实现补充（M4-T7）**：`domain.redaction.redact_event()` 递归脱敏 attributes（敏感 key：
+  api_key/password/token/authorization 等；模式：sk-、ghp_、Bearer、key=value；默认截断 500 字符），
+  `RedactingEventSink` 包装实时 sink，`SqlitePersistence` 在写入 event 表前再次脱敏；
+  `AgentService` 默认把 events 包装为 `RedactingEventSink`。查看器 `application.run_viewer.RunViewer`
+  只读查询并提供 `rar runs list` / `rar runs show <conversation_or_run>`（`--json`）。
 
 ### 7. 崩溃点故障注入（M4-T8 测试矩阵）
 

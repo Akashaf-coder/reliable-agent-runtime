@@ -943,7 +943,7 @@ $ uv run pytest -q               622 passed
 
 ### 4.3 M4 状态恢复与可观测性
 
-**状态：进行中（ADR-0008 定稿；T1–T6 完成，2026-12-21）**
+**状态：进行中（ADR-0008 定稿；T1–T7 完成，2026-12-21）**
 
 开工决定：ADR-0008《持久化、恢复与可观测性》已接受，固定 SQLite schema v1、迁移规则、
 Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未完成工具调用的恢复分类、
@@ -957,8 +957,33 @@ Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未�
 | M4-T4 | SQLite 租约 guard 与 claim 去重 | `SqliteConversationGuard`（TTL/续租/释放/死进程接管）、claim/complete/reclaim 状态机、审批记录存取 | T1、T3 | ✅ 2026-12-21 |
 | M4-T5 | Loop checkpoint 与 claim 接入 | 可选 `persistence`、事件缓冲、规范 §10.1 的 checkpoint 点、模型/工具 intent 与结果原子提交、claim/complete、`LeaseLostError` 停止 | T3、T4 | ✅ 2026-12-21 |
 | M4-T6 | Resume 与未知副作用 | `resume_conversation` / `rar resume`：未完成工具调用分类、只读工具重试、有副作用未知结果 → `UNKNOWN_OUTCOME` + `WAITING_APPROVAL` 且不重放 | T4、T5 | ✅ 2026-12-21 |
-| M4-T7 | 可观测性 | 脱敏事件 sink/边界、`rar runs list` / `rar runs show`（`--json`）、`docs/security.md` 文件保护与迁移说明 | T3（可与 T6 并行） | ⬜ 下一个 |
-| M4-T8 | 崩溃故障注入、规范 v0.5、关闭 M4 | ADR-0008 §7 崩溃点矩阵全覆盖、"未知副作用不重放"的故障注入测试、规范回写与退出条件对照 | 全部 | ⬜ |
+| M4-T7 | 可观测性 | 脱敏事件 sink/边界、`rar runs list` / `rar runs show`（`--json`）、`docs/security.md` 文件保护与迁移说明 | T3（可与 T6 并行） | ✅ 2026-12-21 |
+| M4-T8 | 崩溃故障注入、规范 v0.5、关闭 M4 | ADR-0008 §7 崩溃点矩阵全覆盖、"未知副作用不重放"的故障注入测试、规范回写与退出条件对照 | 全部 | ⬜ 下一个 |
+
+**M4-T7 已交付（2026-12-21）**
+
+| 文件 | 内容 |
+|---|---|
+| `domain/redaction.py` | `redact_event` / `redact_value` / `redact_text`：递归脱敏 attributes（敏感 key + sk-/ghp_/Bearer/key=value 模式）、字符串截断到默认 500 字符 |
+| `application/event_sinks.py` | `RedactingEventSink` 包装任意 sink；`AgentService` 默认把实时事件的 sink 包装为 RedactingEventSink |
+| `infrastructure/persistence/sqlite.py` | 事件写入数据库前（commit 与 append_events）再次脱敏（持久化边界防御） |
+| `application/run_viewer.py` | 只读 `RunViewer`：`list_runs(limit)`、`get_run(conversation_or_run)`，摘要/事件/工具调用/审批数据模型与 `render_detail`/`render_summary`；不写库 |
+| `interfaces/cli.py` | `rar runs list --limit --json`、`rar runs show <conversation_or_run> --json`；`ask/resume --show-events` 展示前脱敏 |
+| 测试 | `tests/unit/test_event_redaction.py` 5 条 + `tests/unit/test_run_viewer.py` 5 条 + `tests/e2e/test_runs_cli.py` 5 条 |
+
+```text
+$ uv run pytest -q               730 passed
+```
+
+要点：
+
+- 事件 attributes 中的 `api_key`/`password`/`token`/`authorization` 等 key 直接替换 `[REDACTED]`；
+  sk-/ghp_/Bearer/key=value 模式匹配替换；字符串属性截断到 ≤500 字符；嵌套 list/dict 递归处理。
+- 持久化边界同样脱敏：即使绕过 `RedactingEventSink` 直接 `commit`/`append_events`，数据库里也没有原密钥；
+  `AgentService` 的实时 sink 也先脱敏。
+- `RunViewer` 只 SELECT；`rar runs list` 摘要含 run_id/conversation/status/step/last_event/计数；
+  `rar runs show` 展示时间线（步骤、耗时、审批事件、compaction manifest、终止原因）、工具调用与审批记录。
+- 查看器输出测试确认敏感属性不出现（`[REDACTED]` 出现）、JSON 可解析；list/show 前后数据库行与 version 未变。
 
 **M4-T6 已交付（2026-12-21）**
 
@@ -1163,7 +1188,7 @@ $ uv run pytest -q               641 passed
 
 当前进度：**M1、M2、M3 完成；M4 规划完成（ADR-0008 定稿，2026-12-16，T1 待开始）**，
 仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-716 个测试，规范 v0.4（M4 完成后回写 v0.5）。
+730 个测试，规范 v0.4（M4 完成后回写 v0.5）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -1198,7 +1223,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 30. ~~M4-T4（SQLite 租约 guard 与 claim 去重）~~ → 已完成，证据见 §4.3。
 31. ~~M4-T5（Loop checkpoint 与 claim 接入）~~ → 已完成，证据见 §4.3。
 32. ~~M4-T6（Resume 与未知副作用）~~ → 已完成，证据见 §4.3。
-33. **下一步：M4-T7（可观测性：脱敏与 runs 查看器）**。
+33. ~~M4-T7（可观测性：脱敏与 runs 查看器）~~ → 已完成，证据见 §4.3。
+34. **下一步：M4-T8（崩溃点故障注入、规范 v0.5、关闭 M4）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

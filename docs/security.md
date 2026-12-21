@@ -110,7 +110,7 @@
 | 2 | `run_command` 的参数守卫只能拒绝绝对路径与 `..` | 工作区内指向外部的**符号链接**仍可能被读到 | 容器/路径解析加强（后续里程碑） |
 | 3 | 敏感文件规则固定在代码里 | 无法按项目增删 | 后续做成配置 |
 | 4 | **审批只在进程内** | 进程退出即丢失审批与待办调用，不能恢复 | M4 进行中（T1–T2 完成，尚无 loop 持久化/恢复） |
-| 5 | SQLite 持久化默认关闭 | 默认仍是内存 guard/无 persistence（兼容 M1–M3）；用 `[persistence] enabled=true` / `RAR_PERSISTENCE_ENABLED` / `rar ask --persist` 启用后可跨进程恢复；查看器未实现 | M4-T7（查看器） |
+| 5 | SQLite 持久化默认关闭 | 默认仍是内存 guard/无 persistence（兼容 M1–M3）；用 `[persistence] enabled=true` / `RAR_PERSISTENCE_ENABLED` / `rar ask --persist` 启用后可跨进程恢复；T7 只读查看器与脱敏已完成 | 后续（M4-T8 关闭） |
 | 6 | 流式未实现 | `stream()` 抛 `NotImplementedError` | 后续 ADR |
 | 7 | M3 已实现预算/裁剪/确定性摘要；模型总结式压缩与确定性裁剪阶段未实现 | 预算不足时走降级或显式失败 | ADR-0007 已知限制（后续） |
 | 8 | 单进程、单活跃 run | 同一会话第二个 run 直接拒绝 | 设计如此（ADR-0004） |
@@ -148,5 +148,13 @@ uv run pytest tests/failure_injection
   必须同时处理 `-wal` / `-shm`（WAL 模式下未 checkpoint 的数据在 `-wal` 中）。
 - 打开时如果数据库 `schema_migrations` 版本高于当前代码支持版本，抛 `SchemaVersionError`
   并拒绝加载，不要用更高版本的数据库驱动旧代码。
-- 已交付 schema/迁移执行器、`SqlitePersistence` 核心与 `SqliteConversationGuard`（含 claim/complete/reclaim、审批记录、心跳续租与 fencing）；
-  loop checkpoint、resume、脱敏查看器在后续工单实现（ADR-0008 §4–§6）。
+- 已交付 schema/迁移执行器、`SqlitePersistence`、`SqliteConversationGuard`、loop checkpoint、resume 与脱敏查看器；
+  `rar runs list/show` 只读查看运行记录。
+
+### 脱敏与查看器（M4-T7）
+
+- 事件 attributes 在 `AgentService` 的实时 sink、`RedactingEventSink` 以及 SQLite 写入边界都会
+  经 `redact_event()`：敏感 key（api_key/password/token/authorization 等）替换 `[REDACTED]`；
+  `sk-`、`ghp_`、`Bearer ...`、`key=value` 模式替换；字符串截断到默认 500 字符。
+- `rar runs list` / `rar runs show` 只读 SQLite；`--json` 输出同一数据模型。**数据库文件仍是明文**
+  （会话消息为恢复所必需），请限制文件权限并保护备份；事件脱敏不是磁盘加密。
