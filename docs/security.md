@@ -110,7 +110,7 @@
 | 2 | `run_command` 的参数守卫只能拒绝绝对路径与 `..` | 工作区内指向外部的**符号链接**仍可能被读到 | 容器/路径解析加强（后续里程碑） |
 | 3 | 敏感文件规则固定在代码里 | 无法按项目增删 | 后续做成配置 |
 | 4 | **审批只在进程内** | 进程退出即丢失审批与待办调用，不能恢复 | M4 进行中（T1–T2 完成，尚无 loop 持久化/恢复） |
-| 5 | SQLite 持久化默认关闭 | 默认仍是内存 guard/无 persistence（兼容 M1–M3）；用 `[persistence] enabled=true` / `RAR_PERSISTENCE_ENABLED` / `rar ask --persist` 启用后可跨进程恢复；T7 只读查看器与脱敏已完成 | 后续（M4-T8 关闭） |
+| 5 | SQLite 持久化默认关闭 | 默认仍是内存 guard/无 persistence（兼容 M1–M3）；用 `[persistence] enabled=true` / `RAR_PERSISTENCE_ENABLED` / `rar ask --persist` 启用后可跨进程恢复 | M4 已关闭，保持 opt-in |
 | 6 | 流式未实现 | `stream()` 抛 `NotImplementedError` | 后续 ADR |
 | 7 | M3 已实现预算/裁剪/确定性摘要；模型总结式压缩与确定性裁剪阶段未实现 | 预算不足时走降级或显式失败 | ADR-0007 已知限制（后续） |
 | 8 | 单进程、单活跃 run | 同一会话第二个 run 直接拒绝 | 设计如此（ADR-0004） |

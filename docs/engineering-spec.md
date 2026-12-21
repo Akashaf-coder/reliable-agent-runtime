@@ -1,7 +1,7 @@
 # Reliable Agent Runtime 工程规范
 
 > 用途：作为产品需求、技术设计、Coding Agent 工作约定和里程碑验收的单一事实来源（SSOT）。  
-> 状态：Draft v0.4（2026-12-16，M3 完成后按 ADR 与实现回写）  
+> 状态：Draft v0.5（2026-12-21，M4 完成后按 ADR 与实现回写）  
 > 适用对象：项目维护者、贡献者、AI Coding Agent  
 > 实现语言：Python  
 > 更新规则：接口、范围或关键技术决策发生变化时，先更新本文或新增 ADR，再修改实现。
@@ -10,6 +10,7 @@
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| v0.5 | 2026-12-21 | M4 回写（ADR-0008）：SQLite schema/迁移、holder fencing 的 Persistence v0.5、checkpoint 与 claim/dedup、resume 与未知副作用、脱敏与 `rar runs` 查看器、持久化 opt-in 配置、崩溃故障注入 |
 | v0.4 | 2026-12-16 | M3 回写（ADR-0007）：token 估算器与预算、artifact 存储与引用、根 `AGENTS.md` 加载、`DefaultContextEngine`、确定性结构化摘要、锚点与保守降级、长上下文 benchmark |
 | v0.3 | 2026-12-15 | M2 回写：审批协议（ADR-0006）、策略固定判定顺序、工具执行治理（超时/有限重试/取消清理）、沙箱接口与显式降级、安全文档 |
 | v0.2 | 2026-11-16 | 按 ADR-0001…0005 与 M1 实现回写：Protocol 归属、Persistence 事务、`unknown_outcome`、租约键与 fencing、`LIMIT_REACHED` 终态、流式延后、Pydantic 单一来源、命令工具边界 |
@@ -393,9 +394,9 @@ M2 的固定判定顺序（ADR-0006 §6，不允许调换）：
   `tool_call_id` 与 `args_digest`。
 - `allowed_medium_tools` 是操作者级**预批准**（对工具持续有效），与逐次人工授权是两回事。
 
-### 6.7 Persistence
+### 6.7 Persistence（实现 v0.5）
 
-职责：原子保存会话快照、事件、工具调用记录和审批记录。
+职责：原子保存会话快照、事件、工具调用记录和审批记录（ADR-0008）。
 
 ```python
 class Persistence(Protocol):
@@ -405,32 +406,48 @@ class Persistence(Protocol):
         state: ConversationState,
         expected_version: int,
         events: Sequence["RuntimeEvent"],
-    ) -> int: ...                       # 单事务内完成：版本校验 + 状态写入 + 事件追加
-    async def append_events(self, events: Sequence["RuntimeEvent"]) -> None: ...  # 仅遥测
-    async def claim_tool_call(self, record: "ToolCallRecord") -> "ClaimResult": ...
-    async def complete_tool_call(self, call_id: str, result: "ToolResult") -> None: ...
+        *,
+        holder: str,
+    ) -> int: ...
+    async def append_events(self, events: Sequence["RuntimeEvent"]) -> None: ...
+    async def lookup_claim(self, call_id: str) -> "ClaimResult | None": ...
+    async def claim_tool_call(self, record: "ToolCallRecord", *, holder: str) -> "ClaimResult": ...
+    async def complete_tool_call(self, call_id: str, result: "ToolResult", *, holder: str) -> None: ...
+    async def reclaim_tool_call(self, call_id: str, *, holder: str) -> "ToolCallRecord": ...
+    async def record_approval(self, approval: "Approval", *, holder: str) -> None: ...
+    async def list_approvals(self, run_id: str) -> Sequence["Approval"]: ...
+    async def acquire_lease(self, conversation_id: str, holder: str, *, ttl_seconds: float = 300.0) -> None: ...
+    async def renew_lease(self, conversation_id: str, holder: str, *, ttl_seconds: float = 300.0) -> None: ...
+    async def release_lease(self, conversation_id: str, holder: str) -> None: ...
+    async def lease_holder(self, conversation_id: str) -> str | None: ...
 ```
 
 契约：
 
-- M4 默认实现为 SQLite；事务边界必须有测试。
-- 事件追加和关键状态更新必须在**同一个** `commit()` 事务内完成；不再提供"分别写状态与事件"的入口（ADR-0002 §1）。
-- 会话级租约（ADR-0004）：
-
-  ```sql
-  CREATE TABLE conversation_turn_lease (
-      conversation_id TEXT PRIMARY KEY,   -- lineage root，不是 run_id
-      holder          TEXT NOT NULL,      -- "<run_id>:<pid>:<nonce>"
-      acquired_at     REAL NOT NULL,
-      expires_at      REAL NOT NULL
-  );
-  ```
-
-  TTL 默认 300s 并需续租；过期或持有进程已死才可回收。`commit()` 必须在同一事务内校验
-  holder，不匹配即抛 `LeaseLostError` 并拒写（fencing），不允许"开始时检查一次、之后假定持有"。
-- `tool_call_id` 唯一；重复 claim 返回既有状态，不能重复执行。
-- 数据库迁移有版本号、向前迁移测试和备份说明。
-- 序列化格式带 schema version；未知版本应拒绝加载并提供可诊断错误。
+- M4 实现为 SQLite（标准库 `sqlite3`；短连接、WAL、`BEGIN IMMEDIATE`、`foreign_keys=ON`、
+  `busy_timeout=5000`）；schema v1 在 `schema_migrations` 中按版本向前迁移；遇到更高版本
+  抛 `SchemaVersionError` 拒绝加载。
+- 事件追加和关键状态更新必须在**同一个** `commit()` 事务内完成；`commit` 返回新版本号，
+  调用方写回 `state.version`；事件与状态不可分别写。
+- `commit` / `claim_tool_call` / `complete_tool_call` / `reclaim_tool_call` / `record_approval`
+  都在同一事务内校验 holder 与过期时间（fencing），不匹配抛 `LeaseLostError` 且不写入。
+- 乐观版本不匹配抛 `VersionConflict`（含 expected/actual）；`complete_tool_call` 的相同结果
+  幂等、结果不同抛 `PersistentStateError`；`claim_tool_call` 既有记录 run/tool/args_digest
+  不一致也拒绝（防结果替换）。
+- `ClaimResult.outcome`：`CLAIMED` / `ALREADY_CLAIMED` / `ALREADY_SUCCEEDED` /
+  `ALREADY_FAILED` / `UNKNOWN_OUTCOME`；只有 `CLAIMED` 允许执行。`lookup_claim` 只读，
+  不创建记录。`reclaim_tool_call` 只允许 `CLAIMED`/`RUNNING`（attempts += 1），调用方必须先
+  确认 `side_effect == none`。
+- 租约 TTL 默认 300s，由 `SqliteConversationGuard` 后台心跳续租；过期或持有进程已死可接管。
+  租约键是 `conversation_id`（ADR-0004）。
+- 审批记录只存已批准 grant（approval 表）；`list_approvals(run_id)` 供 resume 恢复授权。
+- 配置：`[persistence] enabled`（默认 `false`，保持 M1–M3 内存路径）、`path`（默认
+  `.runtime/state.db`，相对 workspace）、`RAR_PERSISTENCE_ENABLED` / `RAR_PERSISTENCE_PATH`。
+  启用后在 `AgentService.ask` 前执行迁移；CLI `rar ask --persist` 与 `rar resume` 启用。
+- 时间/租约判活可注入（`now`、`pid_alive`），测试不依赖真实时钟/进程。
+- **已知限制**：`tool_call.call_id` 为全局主键；启用持久化时需保证不同 run 的 call_id 不冲突
+  （OpenAI 工具调用 ID 通常唯一，但任意自制/脚本 Provider 未必）；彻底支持需迁移为
+  `(run_id, call_id)` 复合键。
 
 ### 6.8 Tracing
 
@@ -455,6 +472,13 @@ class Tracer(Protocol):
 - tracing 不得改变业务结果；追踪后端失败时按配置降级。
 - 默认脱敏密钥、授权头、敏感环境变量和超长工具输出。
 - 不把 prompt/文件内容完整记录作为默认行为；详细记录必须显式开启。
+
+M4 实现（ADR-0008 §6）：`domain.redaction.redact_event()` 递归脱敏 attributes——敏感 key
+（api_key/password/token/authorization 等）与 `sk-`、`ghp_`、`Bearer ...`、`key=value` 模式替换为
+`[REDACTED]`，字符串截断到默认 500 字符；`RedactingEventSink` 包装实时 sink（`AgentService`
+默认使用），SQLite 写入 event 表前再次脱敏。`application.run_viewer.RunViewer` 只读查询，
+CLI 提供 `rar runs list` / `rar runs show <conversation_or_run>`（`--json`），展示步骤、耗时、
+错误、审批事件、compaction manifest 与终止原因。数据库文件仍是明文（需文件权限/备份保护）。
 
 ## 7. 工具调用协议
 
@@ -688,17 +712,24 @@ M1 的落地形态（`run_command`，Medium + local_write）：
 - **不在 M3**：模型总结式压缩、确定性裁剪阶段（§9.4 第 2 阶段）、嵌套 `AGENTS.md`、
   周期性与用户显式触发的压缩。
 
-## 10. Checkpoint 与 Resume
+## 10. Checkpoint 与 Resume（M4 实现）
 
 ### 10.1 保存时机
 
-- 接收用户消息后；
-- 模型请求前与完成后；
-- 工具调用 claim 后、执行前；
-- 工具完成并记录结果后；
-- 进入/离开审批等待时；
-- compaction 后；
-- 进入终态时。
+`DefaultAgentLoop` 在注入 `persistence` 时把事件先放入缓冲，在下列点调用
+`commit(state, state.version, buffered_events, holder=...)`（成功写回新版本并清空缓冲）：
+
+- 进入 RUNNING 并写 `run.started` 后；
+- 每次模型调用前（`model.requested` 已写入缓冲）、模型响应写回 assistant 消息后；
+- 每次工具调用前（`tool.proposed`）与结果写回 tool 消息后；
+- 进入 WAITING_APPROVAL、审批决定（approved/denied）后；
+- 终态（COMPLETED/LIMIT_REACHED/FAILED/CANCELLED，包含 ProviderError 与取消）后。
+
+工具执行在 `tool.proposed` checkpoint 之后：用 `ToolRegistry.preflight(call, ctx)` 只读判定策略
+（ALLOW → claim → invoke；REQUIRE_APPROVAL → 审批通过 → record_approval → claim → invoke；
+DENY/未知工具 → 不创建 claim）。claim 是单独事务（`claim_tool_call`），执行后
+`complete_tool_call`，之后 tool 消息与 `tool.completed` 一起 checkpoint。`LeaseLostError`
+向上传播、不转成 FAILED；内存中未提交状态不是权威状态。
 
 ### 10.2 工具调用状态机
 
@@ -712,26 +743,35 @@ PROPOSED -> APPROVAL_PENDING -> APPROVED -> CLAIMED -> RUNNING
                                             +-> ALREADY_CLAIMED
 ```
 
-只读、确定性工具可在崩溃后重新执行。写操作或外部副作用操作必须使用以下至少一种机制：
+`complete_tool_call` 映射：`success→SUCCEEDED`、`error/denied/timeout→FAILED`、
+`cancelled→CANCELLED`、`unknown_outcome→UNKNOWN_OUTCOME`；结果写入 `result_json`。
+只读、确定性工具可在崩溃后 `reclaim_tool_call` 重试（attempts += 1）；有副作用调用不得自动重试。
 
-- 由目标系统支持的幂等键；
-- 本地唯一 claim + 结果记录；
-- 操作前后状态探测与人工确认；
-- 明确标记为 `unknown_outcome`，恢复时禁止自动重放。
+### 10.3 恢复算法（`application.resume.resume_conversation`）
 
-`UNKNOWN_OUTCOME` 与 `ToolResult.status` 中的同名值对应（ADR-0002 §2）；
-它表示「调用已发出、结果不可知」，工具实现不得返回，只能由恢复流程根据崩溃点推断写入。
+1. `load(conversation_id)`：不存在报错；终态（COMPLETED/LIMIT_REACHED/FAILED/CANCELLED）
+   不可 resume；CREATED 走 `run()` 正常开始。
+2. `DefaultAgentLoop.resume()` 获取租约（活跃租约持有进程存活时 `ConversationBusyError`），
+   写 `run.resumed` 事件（attributes 含 old_holder），从当前 step/messages 继续。
+3. 加载 `list_approvals(run_id)`；WAITING_APPROVAL 的普通未决审批重新进入审批流程；
+   已持久化的批准 grant 直接复用。
+4. 找出未完成的 assistant tool_calls（有 tool_calls 但无对应 tool 消息），按 `lookup_claim` 分类：
 
-### 10.3 恢复算法
+   | 情况 | 处理 |
+   |---|---|
+   | 无 claim | 正常重新走 Policy/审批 → claim → 执行 |
+   | `SUCCEEDED`/`FAILED`/`CANCELLED` 且有存储结果 | 不执行；补写 tool 消息 |
+   | `CLAIMED`/`RUNNING` 且 `side_effect=none` | `reclaim_tool_call`（attempts+1）后重试（preclaimed 路径） |
+   | `CLAIMED`/`RUNNING` 且 `side_effect!=none` | 标记 `UNKNOWN_OUTCOME`、补"结果未知/不自动重放"tool 消息、`state.wait_for_approval(call_id)`、写 `tool.unknown_outcome`、停止且不调用模型 |
+   | `UNKNOWN_OUTCOME` | 保持人工处理、不重放；再次 resume 仍返回人工结果 |
 
-1. 加载最新兼容 checkpoint 和其后的事件。
-2. 校验 schema version、状态 version 和不变量。
-3. 重建未完成的模型/工具/审批状态。
-4. 对每个未完成副作用调用判断：已有结果、可安全重试、等待探测或未知结果。
-5. 未知结果转入 `WAITING_APPROVAL`，向用户说明可能已发生的副作用。
-6. 创建 resume 事件，继续原 run 或按设计创建关联的新 run。
+5. 全部未决调用解决后（或正常审批解决后）继续 `_run_until_terminal`。
+6. `resume_conversation` 返回 `ResumeOutcome`：正常带 `result`；人工处理时
+   `manual_intervention_required=true`、`result=None`、`unknown_outcome_call_ids` 列表。
+   CLI `rar resume` 在人工处理时退出码 2。
 
-不得以“最后一条消息看起来未完成”为依据盲目重放工具。
+不得以"最后一条消息看起来未完成"为依据盲目重放工具；M4 不提供未知副作用的人工解除/补偿命令
+（后续里程碑提供）。
 
 ## 11. 技术栈
 
@@ -780,7 +820,8 @@ reliable-agent-runtime/
 │       ├── 0004-conversation-concurrency.md
 │       ├── 0005-run-termination.md
 │       ├── 0006-approval-protocol.md
-│       └── 0007-context-compaction.md
+│       ├── 0007-context-compaction.md
+│       └── 0008-persistence-and-observability.md
 ├── src/reliable_agent/
 │   ├── domain/              # 实体、状态机、错误、事件、Protocol（仅标准库）
 │   │   ├── context.py
@@ -790,8 +831,10 @@ reliable-agent-runtime/
 │   │   ├── events.py
 │   │   ├── ids.py
 │   │   ├── messages.py
+│   │   ├── persistence.py
 │   │   ├── policy.py
 │   │   ├── protocols.py
+│   │   ├── redaction.py
 │   │   ├── risk.py
 │   │   ├── state.py
 │   │   └── tools.py
@@ -800,6 +843,8 @@ reliable-agent-runtime/
 │   │   ├── conversation_guard.py
 │   │   ├── event_sinks.py
 │   │   ├── policy.py
+│   │   ├── resume.py
+│   │   ├── run_viewer.py
 │   │   ├── services.py
 │   │   ├── summarizer.py
 │   │   ├── token_estimator.py
@@ -818,8 +863,7 @@ reliable-agent-runtime/
 │   │   │   └── command.py
 │   │   ├── artifacts/             # 内容寻址 artifact 存储（M3）
 │   │   ├── instructions.py         # 根 AGENTS.md 加载（M3）
-│   │   ├── persistence/           # M4
-│   │   ├── tracing/               # M4
+│   │   ├── persistence/           # schema/database/sqlite/guard（M4）
 │   │   └── sandbox/               # 协议与 UnavailableSandbox（M2）；容器适配器为可选 extra
 │   ├── benchmarks/
 │   │   ├── case.py
@@ -1338,12 +1382,10 @@ require_approval_for = ["delete", "external_write", "install_dependency"]
 allowed_medium_tools = []       # M1：按项目配置允许的中风险工具（默认空 = 全部 fail-closed）
 
 [persistence]
-backend = "sqlite"
-url = ".runtime/state.db"
+enabled = false              # M4 opt-in；启用后使用 SQLite
+path = ".runtime/state.db"   # 相对 workspace
 
-[tracing]
-record_content = false
-redact_secrets = true
+# M4 的 tracing 脱敏默认开启（max_string_length=500）；暂无单独配置键。
 ```
 
 配置键在实现前只是建议；一旦发布，需由 schema 校验并纳入兼容性管理。

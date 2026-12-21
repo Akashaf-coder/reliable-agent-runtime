@@ -943,7 +943,7 @@ $ uv run pytest -q               622 passed
 
 ### 4.3 M4 状态恢复与可观测性
 
-**状态：进行中（ADR-0008 定稿；T1–T7 完成，2026-12-21）**
+**状态：✅ M4 完成（T1–T8 于 2026-12-21 关闭）**
 
 开工决定：ADR-0008《持久化、恢复与可观测性》已接受，固定 SQLite schema v1、迁移规则、
 Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未完成工具调用的恢复分类、
@@ -958,7 +958,53 @@ Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未�
 | M4-T5 | Loop checkpoint 与 claim 接入 | 可选 `persistence`、事件缓冲、规范 §10.1 的 checkpoint 点、模型/工具 intent 与结果原子提交、claim/complete、`LeaseLostError` 停止 | T3、T4 | ✅ 2026-12-21 |
 | M4-T6 | Resume 与未知副作用 | `resume_conversation` / `rar resume`：未完成工具调用分类、只读工具重试、有副作用未知结果 → `UNKNOWN_OUTCOME` + `WAITING_APPROVAL` 且不重放 | T4、T5 | ✅ 2026-12-21 |
 | M4-T7 | 可观测性 | 脱敏事件 sink/边界、`rar runs list` / `rar runs show`（`--json`）、`docs/security.md` 文件保护与迁移说明 | T3（可与 T6 并行） | ✅ 2026-12-21 |
-| M4-T8 | 崩溃故障注入、规范 v0.5、关闭 M4 | ADR-0008 §7 崩溃点矩阵全覆盖、"未知副作用不重放"的故障注入测试、规范回写与退出条件对照 | 全部 | ⬜ 下一个 |
+| M4-T8 | 崩溃故障注入、规范 v0.5、关闭 M4 | ADR-0008 §7 崩溃点矩阵全覆盖、"未知副作用不重放"的故障注入测试、规范回写与退出条件对照 | 全部 | ✅ 2026-12-21 |
+
+**M4-T8 已交付（2026-12-21）**
+
+| 文件 | 内容 |
+|---|---|
+| `tests/failure_injection/test_crash_faults.py`（新） | 9 条崩溃点故障注入：Crash(BaseException) 模拟进程消失 |
+| `docs/engineering-spec.md` | 回写为 **v0.5**：§6.7 Persistence v0.5、§6.8 脱敏/查看器、§10 checkpoint/claim/resume、目录树、配置示例 |
+| `docs/plan.md`、`docs/security.md`、README、CHANGELOG、架构图 | M4 关闭证据、限制与状态更新 |
+
+```text
+$ uv run ruff check .            All checks passed!
+$ uv run ruff format --check .   127 files already formatted
+$ uv run mypy src tests          Success: no issues found in 119 source files
+$ uv run pytest -q               739 passed
+```
+
+**崩溃点矩阵 → 测试映射**
+
+| ADR-0008 §7 崩溃点 | 测试与结果 |
+|---|---|
+| model intent 已提交、响应未回 | `test_crash_after_model_intent_committed_reinvokes_model`：DB 最后事件 model.requested、状态 RUNNING；resume 重新调用模型并完成 |
+| model 响应已回、commit 前 | `test_crash_after_response...`：assistant 消息未提交；resume 重做该步，恰好一次完成 |
+| 工具 claim 前 | `test_crash_before_claim_leaves_no_claim...`：无 tool_call 行；resume 重新走策略并执行一次 |
+| claim 已提交、只读工具执行中 | `test_crash_after_claim_for_read_only_tool...`：resume `reclaim` (attempts=1) 重试成功，共执行 2 次（含崩溃那次） |
+| claim 已提交、有副作用工具执行中 | `test_crash_after_claim_for_side_effect_tool_goes_manual_no_replay`：UNKNOWN_OUTCOME、WAITING_APPROVAL、tool.unknown_outcome；resume 不调用模型、不再执行 |
+| complete 已提交、tool 消息 commit 前 | `test_crash_after_complete_before_tool_message...`：resume 用存储结果补消息，不再执行 |
+| 已成功记录的副作用调用 | `test_completed_side_effect_result_is_not_replayed_after_crash`：执行次数保持 1，不重复审批 |
+| 审批通过后、claim 前 | `test_crash_after_approval_before_claim...`：approval 表记录保留，resume 直接 ALLOW（approver 0 次请求） |
+| 压缩 commit 后 | `test_crash_after_compaction_commit...`：context.compacted manifest 可读；resume 重建上下文并完成 |
+
+**M4 退出条件与证据**
+
+| 规范 §13 M4 验收 | 证据 | 状态 |
+|---|---|---|
+| 模型前后、工具前后、compaction 后崩溃均恢复到一致状态 | 上表 9 条 failure_injection + T5/T6 单元/集成测试 | ✅ |
+| 已成功记录的副作用调用恢复后不重复执行 | `test_completed_side_effect_result_is_not_replayed_after_crash`（call 执行次数=1、无新审批请求） | ✅ |
+| 结果未知的调用转人工、不自动重放 | `test_crash_after_claim_for_side_effect_tool...` + `test_resume.py::test_claimed_side_effect...`（重复 resume 不重复） | ✅ |
+| 仅凭 run ID 查看步骤、耗时、错误、审批和压缩记录 | `RunViewer.get_run(run_id)`、`rar runs show`（含 compaction manifest/approval/timeline） | ✅ |
+| SQLite 持久化、迁移、事务、租约 fencing、claim/dedup | T1–T7 测试（`test_sqlite_schema/persistence/claim/guard`, `test_agent_loop_persistence`） | ✅ |
+| 规范 v0.5 回写 | `docs/engineering-spec.md` Draft v0.5 | ✅ |
+| 全部门禁与 CI | 739 tests；ruff/format/mypy/CI 全绿 | ✅ |
+
+**M4 已知限制（保留说明）**：`tool_call.call_id` 是全局主键（跨 run 复用需唯一）；
+持久化默认关闭（`[persistence] enabled=true` / `rar ask --persist` 启用）；
+未知副作用只做了停止/标记，没有自动补偿或人工解除命令；SQLite 文件含明文会话内容；
+单机租约/本机 PID 判活；不做外部 tracing 后端；模型总结式压缩（M3 限制）仍不在范围。
 
 **M4-T7 已交付（2026-12-21）**
 
@@ -1186,9 +1232,9 @@ $ uv run pytest -q               641 passed
 
 ## 6. 进度与下一步
 
-当前进度：**M1、M2、M3 完成；M4 规划完成（ADR-0008 定稿，2026-12-16，T1 待开始）**，
+当前进度：**M1、M2、M3、M4 完成（2026-12-21）**，
 仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-730 个测试，规范 v0.4（M4 完成后回写 v0.5）。
+739 个测试，规范 v0.5。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -1224,7 +1270,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 31. ~~M4-T5（Loop checkpoint 与 claim 接入）~~ → 已完成，证据见 §4.3。
 32. ~~M4-T6（Resume 与未知副作用）~~ → 已完成，证据见 §4.3。
 33. ~~M4-T7（可观测性：脱敏与 runs 查看器）~~ → 已完成，证据见 §4.3。
-34. **下一步：M4-T8（崩溃点故障注入、规范 v0.5、关闭 M4）**。
+34. ~~M4-T8（崩溃点故障注入、规范 v0.5、关闭 M4）~~ → 已完成，M4 关闭，证据见 §4.3。
+35. **下一步：M5 规划**（stretch：最小 coding agent 闭环——patch 工具、diff、测试反馈）。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

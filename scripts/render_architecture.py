@@ -234,7 +234,7 @@ for label, colors in items:
 
 draw.text(
     (80, legend_y + 44),
-    "当前 730 个测试通过；M1–M3 完成，M4-T1–T7 完成（Persistence、checkpoint、resume、脱敏与 runs 查看器）。",
+    "当前 739 个测试通过；M1–M4 完成，规范 v0.5（Persistence、checkpoint、resume、脱敏查看器、崩溃注入）。",
     fill=MUTED,
     font=box_sub_font,
 )
