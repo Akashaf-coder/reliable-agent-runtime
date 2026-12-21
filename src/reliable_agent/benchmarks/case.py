@@ -69,6 +69,7 @@ AssertionType = Literal[
     "context_within_budget",
     "context_contains",
     "summary_contains",
+    "file_contains",
 ]
 
 
@@ -106,6 +107,8 @@ class BenchCase(BaseModel):
     # M3：上下文预算覆盖与预置 facts（验证压缩后信息保留）。
     context: CaseContext | None = None
     facts: dict[str, Any] = Field(default_factory=dict)
+    # 仅 benchmark 作用域：允许预批准这些 medium 工具（不改变全局默认策略）。
+    allowed_medium_tools: list[str] = Field(default_factory=list)
 
 
 def load_case(path: Path) -> BenchCase:

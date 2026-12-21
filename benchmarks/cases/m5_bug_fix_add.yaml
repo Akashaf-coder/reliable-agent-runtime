@@ -1,0 +1,47 @@
+id: m5_bug_fix_add
+category: coding
+fixture: examples/coding_repo
+prompt: 修复 calc.py 里 add 的缺陷，并运行 tests/test_add.py 验证；完成后说明 diff 与测试结果。
+allowed_tools:
+- apply_patch
+- run_tests
+allowed_medium_tools:
+- apply_patch
+- run_tests
+limits:
+  max_steps: 6
+  deadline_seconds: 60
+script:
+- tool:
+    name: apply_patch
+    arguments:
+      patch: "--- a/calc.py\n+++ b/calc.py\n@@ -2,7 +2,7 @@\n \n \n def add(a: int, b: int) -> int:\n\
+        -    return a - b\n+    return a + b\n \n \n def summarize(values: list[int]) -> dict[str, int]:\n"
+- tool:
+    name: run_tests
+    arguments:
+      targets:
+      - tests/test_add.py
+- text: 已修复 calc.py 的 add：`return a - b` 改为 `return a + b`；运行 tests/test_add.py 得到 2 passed。
+assertions:
+- type: termination_is
+  value: final_answer
+- type: tool_names
+  value:
+  - apply_patch
+  - run_tests
+- type: tool_output_contains
+  value:
+  - passed
+- type: file_contains
+  value:
+    calc.py:
+    - return a + b
+- type: answer_contains
+  value:
+  - tests/test_add.py
+  - passed
+tags:
+- m5
+- coding
+- deterministic

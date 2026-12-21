@@ -6,8 +6,10 @@ CLI 只负责参数解析与输出，所有"把谁装到哪里"的逻辑都在�
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from reliable_agent.application.agent_loop import DefaultAgentLoop
 from reliable_agent.application.context_engine import DefaultContextEngine
@@ -38,7 +40,14 @@ from reliable_agent.infrastructure.persistence import (
 )
 from reliable_agent.infrastructure.providers.openai_compat import OpenAICompatibleProvider
 from reliable_agent.infrastructure.sandbox import UnavailableSandbox
-from reliable_agent.infrastructure.tools import ReadFileTool, RunCommandTool, SearchTextTool
+from reliable_agent.infrastructure.tools import (
+    ApplyPatchTool,
+    ReadFileTool,
+    RunCommandTool,
+    RunTestsTool,
+    SearchTextTool,
+)
+from reliable_agent.infrastructure.tools.workspace import WorkspaceGuard
 
 
 class AgentService:
@@ -87,6 +96,9 @@ class AgentService:
                 field="sandbox.required",
             )
         self._provider = provider or self._build_provider()
+        self._workspace_guard = WorkspaceGuard(self._workspace)
+        self._last_workspace_diff = ""
+        self._last_test_results: tuple[dict[str, Any], ...] = ()
         self._tools = self._build_registry()
         self._read_roots = self._resolve_roots(settings.tools.read_roots)
         self._context_engine = DefaultContextEngine(
@@ -120,19 +132,23 @@ class AgentService:
         )
 
     def _build_registry(self) -> InMemoryToolRegistry:
-        policy = StaticRiskPolicy(allowed_medium_tools=self._settings.policy.allowed_medium_tools)
+        allowed = set(self._settings.policy.allowed_medium_tools)
+        policy = StaticRiskPolicy(allowed_medium_tools=tuple(allowed))
         registry = InMemoryToolRegistry(policy, sandbox=self._sandbox)
         registry.register(ReadFileTool())
         registry.register(SearchTextTool())
-        # 中风险命令工具在两种情况下才注册：被配置预批准，或有审批人可逐次确认。
+        if self._settings.coding.mode == "plan":
+            return registry  # plan 模式只读：不暴露任何写/命令工具
+        # 中风险工具在两种情况下才注册：被配置预批准，或有审批人可逐次确认。
         # 两者都没有时不暴露——不给模型"调了也会被拒"的工具。
-        if (
-            "run_command" in self._settings.policy.allowed_medium_tools
-            or self._approver is not None
-        ):
+        if "run_command" in allowed or self._approver is not None:
             registry.register(
                 RunCommandTool(allowlist=self._settings.tools.command_allowlist or None)
             )
+        if "apply_patch" in allowed or self._approver is not None:
+            registry.register(ApplyPatchTool(guard=self._workspace_guard))
+        if "run_tests" in allowed or self._approver is not None:
+            registry.register(RunTestsTool(command=self._settings.coding.test_command))
         return registry
 
     def _resolve_persistence_path(self, raw: str) -> Path:
@@ -192,6 +208,7 @@ class AgentService:
             raise ConfigError("问题不能为空")
         await self._ensure_persistence()
         conversation = state or self.new_conversation()
+        self._workspace_guard.reset()
         conversation.append_message(
             Message(
                 id=new_id("msg"),
@@ -200,7 +217,9 @@ class AgentService:
                 created_at=to_iso(utc_now()),
             )
         )
-        return await self._build_loop().run(conversation, limits or self._settings.limits())
+        result = await self._build_loop().run(conversation, limits or self._settings.limits())
+        self._record_coding_artifacts(conversation)
+        return result
 
     async def resume(
         self,
@@ -212,12 +231,25 @@ class AgentService:
         if self._persistence is None:
             raise ConfigError("恢复会话需要启用 SQLite 持久化（[persistence] enabled = true）")
         await self._ensure_persistence()
-        return await resume_conversation(
+        self._workspace_guard.reset()
+        outcome = await resume_conversation(
             self._persistence,
             conversation_id,
             loop=self._build_loop(),
             limits=limits or self._settings.limits(),
         )
+        self._record_coding_artifacts(outcome.state)
+        return outcome
+
+    def _record_coding_artifacts(self, conversation: ConversationState) -> None:
+        self._last_workspace_diff = self._workspace_guard.unified_diff()
+        self._last_test_results = _extract_test_results(conversation.messages)
+
+    def last_workspace_diff(self) -> str:
+        return self._last_workspace_diff
+
+    def last_test_results(self) -> tuple[dict[str, Any], ...]:
+        return self._last_test_results
 
     async def aclose(self) -> None:
         closer = getattr(self._provider, "aclose", None)
@@ -251,3 +283,54 @@ def format_event(event: RuntimeEvent) -> str:
     if event.duration_ms is not None:
         parts.append(f"{event.duration_ms}ms")
     return " ".join(parts)
+
+
+def _extract_test_results(messages: Sequence[Message]) -> tuple[dict[str, Any], ...]:
+    """从会话里的 run_tests 工具调用与结果中提取真实测试结果摘要。"""
+    test_call_ids: set[str] = set()
+    for message in messages:
+        if message.role != "assistant":
+            continue
+        raw = message.metadata.get("tool_calls")
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if isinstance(item, Mapping) and item.get("name") == "run_tests":
+                call_id = item.get("id")
+                if isinstance(call_id, str):
+                    test_call_ids.add(call_id)
+    results: list[dict[str, Any]] = []
+    for message in messages:
+        if message.role != "tool" or message.tool_call_id not in test_call_ids:
+            continue
+        try:
+            payload = json.loads(message.content)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, Mapping):
+            continue
+        status = str(payload.get("status", ""))
+        exit_code: Any = None
+        output = ""
+        if status == "success":
+            data = payload.get("output")
+            if isinstance(data, Mapping):
+                exit_code = data.get("exit_code")
+                output = str(data.get("output", ""))
+        else:
+            error = payload.get("error")
+            if isinstance(error, Mapping):
+                details = error.get("details")
+                if isinstance(details, Mapping):
+                    exit_code = details.get("exit_code")
+                    output = str(details.get("output", ""))
+        results.append(
+            {
+                "call_id": message.tool_call_id,
+                "passed": status == "success",
+                "status": status,
+                "exit_code": exit_code,
+                "output": output,
+            }
+        )
+    return tuple(results)

@@ -79,6 +79,25 @@ def _echo_result(result: RunResult) -> None:
         typer.secho(f"错误: {result.error_code.value} {result.error_message or ''}", err=True)
 
 
+def _echo_coding_artifacts(service: AgentService) -> None:
+    diff = service.last_workspace_diff()
+    if diff:
+        typer.echo("")
+        typer.echo("变更 diff:")
+        typer.echo(diff.rstrip())
+    tests = service.last_test_results()
+    if tests:
+        typer.echo("")
+        typer.echo("测试结果:")
+        for item in tests:
+            typer.echo(
+                f"  call={item['call_id']} passed={item['passed']} exit_code={item['exit_code']}"
+            )
+            output = str(item.get("output", "")).strip()
+            if output:
+                typer.echo("  " + output[-2000:].replace("\n", "\n  "))
+
+
 def _echo_events(events: InMemoryEventSink) -> None:
     typer.echo("")
     typer.echo("事件:")
@@ -174,11 +193,16 @@ def ask(
     persist: bool = typer.Option(
         False, "--persist", help="启用 SQLite 持久化（可用 rar resume 恢复本次会话）"
     ),
+    plan: bool = typer.Option(
+        False, "--plan", help="只读计划模式：只注册只读工具，不提供写/命令工具"
+    ),
 ) -> None:
     """用真实模型回答一个问题。"""
     settings = _load_settings(config)
     if persist:
         settings.persistence.enabled = True
+    if plan:
+        settings.coding.mode = "plan"
     if approval_timeout is not None:
         settings.policy.approval_timeout_seconds = approval_timeout
     approver: ApprovalProvider = DenyAllApprover() if no_approval else InteractiveApprover()
@@ -202,6 +226,7 @@ def ask(
         _fail(f"配置错误：{exc}")
 
     _echo_result(result)
+    _echo_coding_artifacts(service)
 
     if show_events:
         _echo_events(events)
@@ -275,6 +300,7 @@ def resume(
     if outcome.result is None:
         _fail("恢复未返回结果")
     _echo_result(outcome.result)
+    _echo_coding_artifacts(service)
     if show_events:
         _echo_events(events)
     if outcome.result.termination is not RunTermination.FINAL_ANSWER:

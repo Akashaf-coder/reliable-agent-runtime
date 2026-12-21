@@ -36,6 +36,7 @@
 - M4-T6：`resume_conversation` 与 `DefaultAgentLoop.resume()`；未完成调用分类（已终态复用、只读 reclaim 重试、有副作用未知 → `UNKNOWN_OUTCOME` + `WAITING_APPROVAL` 不重放）；`rar ask --persist` / `rar resume`；`lookup_claim`；持久化配置默认关闭/可启用。
 - M4-T7：事件属性脱敏/截断（`redact_event`、`RedactingEventSink`、持久化边界再次脱敏）；只读 `RunViewer`；`rar runs list` / `rar runs show`（`--json`）。
 - M4-T8：崩溃点故障注入（9 条：模型前后、claim/执行/complete、审批后、compaction 后）、规范 v0.5、关闭 M4。
+- M5：Coding Agent 最小闭环——`apply_patch`（unified diff + WorkspaceGuard/Git 保护 + 原子写）、`run_tests`（受限 pytest）、plan 模式、CLI 真实 diff/测试结果、3 个 coding benchmark（bug fix/small feature/refactor）；规范 v0.6。
 
 ### 计划中
 

@@ -1,7 +1,7 @@
 # Reliable Agent Runtime 工程规范
 
 > 用途：作为产品需求、技术设计、Coding Agent 工作约定和里程碑验收的单一事实来源（SSOT）。  
-> 状态：Draft v0.5（2026-12-21，M4 完成后按 ADR 与实现回写）  
+> 状态：Draft v0.6（2026-12-21，M5 完成后按 ADR 与实现回写）  
 > 适用对象：项目维护者、贡献者、AI Coding Agent  
 > 实现语言：Python  
 > 更新规则：接口、范围或关键技术决策发生变化时，先更新本文或新增 ADR，再修改实现。
@@ -10,6 +10,7 @@
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| v0.6 | 2026-12-21 | M5 回写（ADR-0009）：Coding 工具 `apply_patch`/`run_tests`、WorkspaceGuard/Git 保护、plan/execute、真实 diff 与测试反馈、coding benchmark |
 | v0.5 | 2026-12-21 | M4 回写（ADR-0008）：SQLite schema/迁移、holder fencing 的 Persistence v0.5、checkpoint 与 claim/dedup、resume 与未知副作用、脱敏与 `rar runs` 查看器、持久化 opt-in 配置、崩溃故障注入 |
 | v0.4 | 2026-12-16 | M3 回写（ADR-0007）：token 估算器与预算、artifact 存储与引用、根 `AGENTS.md` 加载、`DefaultContextEngine`、确定性结构化摘要、锚点与保守降级、长上下文 benchmark |
 | v0.3 | 2026-12-15 | M2 回写：审批协议（ADR-0006）、策略固定判定顺序、工具执行治理（超时/有限重试/取消清理）、沙箱接口与显式降级、安全文档 |
@@ -882,7 +883,8 @@ reliable-agent-runtime/
 │   ├── cases/
 │   └── baselines/                 # 首次基线后
 ├── examples/
-│   └── small_repo/
+│   ├── small_repo/
+│   └── coding_repo/
 └── scripts/
 ```
 
@@ -990,6 +992,23 @@ M1 只创建当前需要的目录，避免一次性生成空模块。
 - 每次完成声明都附真实 diff 和测试结果；未运行测试时明确说明。
 - 不覆盖用户已有改动，不修改任务范围外文件。
 - 修复循环受步骤/时间限制，重复失败后给出证据并停止。
+
+### M5 实现回写（v0.6，ADR-0009）
+
+- 新工具：`apply_patch(patch)`（unified diff；修改/新建普通文本；精确 context；全量校验后原子写，
+  失败回滚；拒绝删除/重命名/二进制；路径/敏感/符号链接边界）与 `run_tests(targets, timeout_seconds)`（配置
+  `test_command` + 相对 targets；复用 RunCommandTool；失败返回 exit_code 与输出）。两者 `MEDIUM`/`LOCAL_WRITE`，
+  默认需审批，benchmark 用例可 `allowed_medium_tools` 预批准。
+- `WorkspaceGuard`：每个 `ask`/`resume` 重置初始快照；git 未提交/未跟踪路径与运行中漂移拒绝写入；
+  `unified_diff()` 给出真实 diff；`AgentService.last_workspace_diff()` / `last_test_results()` 供 CLI 输出。
+- 配置 `[coding] mode = "execute" | "plan"`、`test_command = [python, -m, pytest, -q]`（`RAR_CODING_MODE`）；
+  plan 模式仅注册只读工具；CLI `rar ask --plan`。
+- 修复循环复用 `RunLimits`（`max_steps`/`deadline_seconds`/`max_tool_calls`）与上下文预算；失败测试输出
+  作为普通工具结果进入下一步，预算耗尽落 `LIMIT_REACHED`；不新增终止原因或自动无限重试。
+- benchmark：`examples/coding_repo/` fixture + `m5_bug_fix_add`、`m5_small_feature_slugify`、
+  `m5_refactor_summarize`；`file_contains` 断言与 `CaseReport.workspace_diff`；FakeProvider 离线重放。
+- 已知限制：不自动回滚或 git commit；diff 解析不支持删除/重命名/二进制；`run_tests` 需要审批/预批准；
+  非 git 工作区只有基线哈希与路径约束；resume 时 workspace 基线不持久化；真实模型 smoke 未跑。
 
 ### M6：扩展与开源发布
 
@@ -1384,6 +1403,10 @@ allowed_medium_tools = []       # M1：按项目配置允许的中风险工具�
 [persistence]
 enabled = false              # M4 opt-in；启用后使用 SQLite
 path = ".runtime/state.db"   # 相对 workspace
+
+[coding]
+mode = "execute"             # "plan" 只注册只读工具
+# test_command = ["python3", "-m", "pytest", "-q"]
 
 # M4 的 tracing 脱敏默认开启（max_string_length=500）；暂无单独配置键。
 ```

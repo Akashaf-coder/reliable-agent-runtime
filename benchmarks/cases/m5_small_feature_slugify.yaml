@@ -1,0 +1,52 @@
+id: m5_small_feature_slugify
+category: coding
+fixture: examples/coding_repo
+prompt: 为 calc.py 添加 slugify(text)（小写、把非字母数字折叠为连字符、去首尾连字符），运行 tests/test_slugify.py 验证；完成后说明 diff 与测试结果。
+allowed_tools:
+- apply_patch
+- run_tests
+allowed_medium_tools:
+- apply_patch
+- run_tests
+limits:
+  max_steps: 6
+  deadline_seconds: 60
+script:
+- tool:
+    name: apply_patch
+    arguments:
+      patch: "--- a/calc.py\n+++ b/calc.py\n@@ -1,4 +1,6 @@\n \"\"\"Small arithmetic helpers used by the\
+        \ M5 coding benchmark.\"\"\"\n+\n+import re\n \n \n def add(a: int, b: int) -> int:\n@@ -19,3\
+        \ +21,8 @@\n                 largest = value\n         return {\"total\": total, \"smallest\"\
+        : smallest, \"largest\": largest}\n     return {\"total\": 0, \"smallest\": 0, \"largest\": 0}\n\
+        +\n+\n+def slugify(text: str) -> str:\n+    normalized = re.sub(r\"[^a-z0-9]+\", \"-\", text.lower())\n\
+        +    return normalized.strip(\"-\")\n"
+- tool:
+    name: run_tests
+    arguments:
+      targets:
+      - tests/test_slugify.py
+- text: 已在 calc.py 增加 slugify 实现并用 tests/test_slugify.py 验证，2 passed。
+assertions:
+- type: termination_is
+  value: final_answer
+- type: tool_names
+  value:
+  - apply_patch
+  - run_tests
+- type: tool_output_contains
+  value:
+  - passed
+- type: file_contains
+  value:
+    calc.py:
+    - 'def slugify(text: str) -> str:'
+    - re.sub
+- type: answer_contains
+  value:
+  - tests/test_slugify.py
+  - passed
+tags:
+- m5
+- coding
+- deterministic

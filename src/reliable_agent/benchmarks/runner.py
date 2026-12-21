@@ -13,10 +13,11 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,8 @@ class CaseReport:
     result: RunResult
     # M3：上下文规模与压缩指标（仅发生压缩时非空）
     context_metrics: dict[str, Any] = field(default_factory=dict)
+    # M5：workspace 相对初始 fixture 的真实文本 diff
+    workspace_diff: str = ""
 
     @property
     def passed(self) -> bool:
@@ -62,6 +65,10 @@ class CaseReport:
         for check in self.checks:
             mark = "✓" if check.passed else "✗"
             lines.append(f"  {mark} {check.name}: {check.detail}")
+        if self.workspace_diff:
+            lines.append("  diff:")
+            for diff_line in self.workspace_diff.splitlines():
+                lines.append(f"    {diff_line}")
         if self.context_metrics:
             metrics = self.context_metrics
             lines.append(
@@ -128,19 +135,69 @@ async def run_case(
             await service.aclose()
 
         after = _snapshot(workspace)
-        checks = _evaluate(case, result, state, events, before, after, provider)
+        files_after = _workspace_texts(workspace)
+        checks = _evaluate(case, result, state, events, before, after, provider, files_after)
         metrics = _context_metrics(events, provider)
+        workspace_diff = _unified_diff(_workspace_texts(fixture), files_after)
 
-    return CaseReport(case_id=case.id, checks=checks, result=result, context_metrics=metrics)
+    return CaseReport(
+        case_id=case.id,
+        checks=checks,
+        result=result,
+        context_metrics=metrics,
+        workspace_diff=workspace_diff,
+    )
 
 
 def _apply_case_context(settings: Settings, case: BenchCase) -> Settings:
-    if case.context is None:
-        return settings
     data = settings.model_dump()
-    overrides = case.context.model_dump(exclude_none=True)
-    data["context"] = {**data["context"], **overrides}
-    return Settings.model_validate(data)
+    changed = False
+    if case.context is not None:
+        overrides = case.context.model_dump(exclude_none=True)
+        data["context"] = {**data["context"], **overrides}
+        changed = True
+    if case.allowed_medium_tools:
+        existing = set(data.get("policy", {}).get("allowed_medium_tools", []))
+        data["policy"]["allowed_medium_tools"] = sorted(existing | set(case.allowed_medium_tools))
+        changed = True
+    return Settings.model_validate(data) if changed else settings
+
+
+def _workspace_texts(root: Path) -> dict[str, str]:
+    texts: dict[str, str] = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if any(
+            part in {".git", ".runtime", "__pycache__", ".pytest_cache", ".mypy_cache"}
+            for part in rel.parts
+        ):
+            continue
+        try:
+            texts[rel.as_posix()] = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+    return texts
+
+
+def _unified_diff(before: Mapping[str, str], after: Mapping[str, str]) -> str:
+    chunks: list[str] = []
+    for rel in sorted(set(before) | set(after)):
+        old = before.get(rel)
+        new = after.get(rel)
+        if old == new:
+            continue
+        chunks.extend(
+            difflib.unified_diff(
+                (old or "").splitlines(),
+                (new or "").splitlines(),
+                fromfile=f"a/{rel}" if rel in before else "/dev/null",
+                tofile=f"b/{rel}" if rel in after else "/dev/null",
+                lineterm="",
+            )
+        )
+    return "\n".join(chunks) + ("\n" if chunks else "")
 
 
 def _context_metrics(events: InMemoryEventSink, provider: FakeProvider) -> dict[str, Any]:
@@ -185,6 +242,7 @@ def _evaluate(
     before: dict[str, str],
     after: dict[str, str],
     provider: FakeProvider,
+    files_after: Mapping[str, str],
 ) -> tuple[CheckResult, ...]:
     tool_names = [
         str(event.attributes.get("tool", "?")) for event in events.of_type(EventType.TOOL_COMPLETED)
@@ -223,6 +281,7 @@ def _evaluate(
                 after,
                 compacted_manifests,
                 final_messages,
+                files_after,
             )
         )
 
@@ -240,6 +299,7 @@ def _check(
     after: dict[str, str],
     compacted_manifests: Sequence[dict[str, Any]],
     final_messages: Sequence[Message],
+    files_after: Mapping[str, str],
 ) -> CheckResult:
     if kind == "termination_is":
         return CheckResult(
@@ -339,6 +399,25 @@ def _check(
             kind,
             not missing,
             "摘要包含全部关键事实" if not missing else f"摘要缺少 {missing}",
+        )
+
+    if kind == "file_contains":
+        if not isinstance(expected, Mapping):
+            return CheckResult(kind, False, "file_contains 需要 path -> 文本 的映射")
+        file_missing: list[str] = []
+        for path_value, needles in expected.items():
+            path_text = str(path_value)
+            content = files_after.get(path_text)
+            if content is None:
+                file_missing.append(f"{path_text}（文件不存在）")
+                continue
+            for needle in _as_list(needles):
+                if str(needle) not in content:
+                    file_missing.append(f"{path_text}: {needle}")
+        return CheckResult(
+            kind,
+            not file_missing,
+            "工作区文件包含全部关键内容" if not file_missing else f"缺少 {file_missing}",
         )
 
     changed = sorted(path for path, digest in after.items() if before.get(path) != digest)

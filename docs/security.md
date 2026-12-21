@@ -158,3 +158,14 @@ uv run pytest tests/failure_injection
   `sk-`、`ghp_`、`Bearer ...`、`key=value` 模式替换；字符串截断到默认 500 字符。
 - `rar runs list` / `rar runs show` 只读 SQLite；`--json` 输出同一数据模型。**数据库文件仍是明文**
   （会话消息为恢复所必需），请限制文件权限并保护备份；事件脱敏不是磁盘加密。
+
+### Coding 写工具（M5，ADR-0009）
+
+- `apply_patch`/`run_tests` 均为 `MEDIUM`/`LOCAL_WRITE`，默认走审批；只有预批准配置或审批人存在时
+  才注册；plan 模式（`ask --plan`）仅暴露只读工具。
+- `apply_patch` 拒绝 `..`/绝对路径/符号链接逃逸/敏感文件/`.git`/`.runtime`，补丁 context 必须精确匹配；
+  运行前已有 git 未提交改动的路径与运行中被外部改动的文件都拒绝覆盖；写入失败回滚已写文件。
+- `run_tests` 复用 `RunCommandTool` 的无 shell、参数数组、进程组清理、环境白名单与输出上限；
+  它会执行仓库里的测试代码（与 run_command 同一信任边界），不是容器沙箱。
+- Git 状态保护依赖本机 git；非 git fixture 用基线哈希；不防同进程恶意代码绕过工具直接写。
+- 仍无自动回滚/自动 commit；unified diff 不支持删除/重命名/二进制；Coding benchmark 为 FakeProvider 离线重放。

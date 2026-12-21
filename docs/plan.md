@@ -1213,10 +1213,51 @@ $ uv run pytest -q               641 passed
 **退出条件**：规范 §13 M4 的崩溃点全覆盖；"结果未知的副作用不自动重放"有故障注入测试；
 规范回写 v0.5；全部门禁与 CI 通过。
 
-### 4.4 M5 / M6（stretch）
+### 4.4 M5 Coding Agent 最小闭环（stretch，已批准启动）
 
-- 触发条件：M4 关闭**且**出现真实使用需求（例如需要在本仓库上跑真实 coding 任务）。
-- 若触发，M5 先做"patch + 测试反馈"最小闭环，M6 只做 Skills，MCP/subagent 视需求再议。
+**状态：✅ M5 完成（T1–T5 于 2026-12-21 关闭）**
+
+开工决定：用户明确要求继续全部开发计划；M4 已关闭。按原 §4.4 最小范围实现 ADR-0009：
+patch + 测试反馈闭环，M6 只做 Skills；MCP/subagent 继续不纳入。
+
+| 工单 | 内容 | 验收要点 | 状态 |
+|---|---|---|---|
+| M5-T1 | WorkspaceGuard / Git 状态保护 / `[coding]` 配置 | 初始快照 + 未提交改动保护 + 路径/符号链接边界 + unified diff | ✅ 2026-12-21 |
+| M5-T2 | `apply_patch` 工具 | unified diff 解析、全量校验后原子写、失败回滚、拒绝二进制/rename/越界/敏感文件 | ✅ 2026-12-21 |
+| M5-T3 | `run_tests` 工具与测试反馈 | 复用 RunCommandTool；失败返回 exit_code/output；配置 test_command / timeout；无 shell | ✅ 2026-12-21 |
+| M5-T4 | plan/execute 模式 + CLI diff/测试结果 | plan 只暴露只读工具；CLI `ask --plan`；完成声明输出真实 diff 与测试摘要 | ✅ 2026-12-21 |
+| M5-T5 | Coding benchmark 与规范 v0.6、关闭 M5 | fixture + 三类任务（bug fix / small feature / refactor）通过；报告 diff/file_contains；规范回写 | ✅ 2026-12-21 |
+
+**M5 关键决定（ADR-0009）**：`apply_patch`/`run_tests` 均为 `MEDIUM`/`LOCAL_WRITE`，走 Policy 与审批
+（benchmark 用例可预批准）；WorkspaceGuard 拒绝覆盖 git 未提交文件与运行中漂移，检测映射复用路径
+边界；修复循环复用 `RunLimits`（max_steps/deadline/max_tool_calls）；plan 模式仅注册只读工具；
+不支持自动回滚/git commit，diff 解析仅普通文本修改/新建。
+
+**M5 已交付（2026-12-21）**
+
+| 文件 | 内容 |
+|---|---|
+| `infrastructure/tools/workspace.py` | `WorkspaceGuard`：初始快照哈希、git status 未提交路径保护、运行中漂移保护、真实 `unified_diff()` |
+| `infrastructure/tools/patch.py` | `parse_unified_diff`、`ApplyPatchTool`（unified diff 修改/新建、精确 context、全量校验后原子写与回滚、路径/敏感/符号链接边界、guard 检查） |
+| `infrastructure/tools/tests.py` | `RunTestsTool`：`[coding] test_command` + 相对 targets，复用 `RunCommandTool` 的无 shell/进程组/超时/输出上限；失败带 exit_code/output |
+| `config.py`、`application/services.py`、`interfaces/cli.py` | `[coding] mode/test_command`、`RAR_CODING_MODE`；coding tools 按审批人/预批准注册；plan 模式只注册只读工具；`ask --plan`；`last_workspace_diff()` / `last_test_results()`，CLI 完成声明打印真实 diff 与测试结果 |
+| `benchmarks/case.py`、`runner.py` | case 支持 `allowed_medium_tools`（仅 benchmark 预批准）、`file_contains` 断言、报告 `workspace_diff` |
+| `examples/coding_repo/` + `benchmarks/cases/m5_*.yaml` | fixture 与三类任务：`m5_bug_fix_add`、`m5_small_feature_slugify`、`m5_refactor_summarize`（FakeProvider 离线重放真实 patch + pytest） |
+| 测试 | `test_workspace_guard.py`、`test_apply_patch_tool.py`、`test_run_tests_tool.py`、`test_coding_service.py`、`test_coding_benchmarks.py` |
+
+```text
+$ uv run pytest -q               761 passed
+```
+
+三个 benchmark 用例都通过：bug fix / small feature / refactor 均 `apply_patch` → `run_tests`（真实 pytest 输出含 passed）→ 文本答案；报告包含工作区真实 diff；`file_contains` 验证最终文件内容。测试结果摘要由 `AgentService` 从 run_tests 工具结果提取，CLI 输出 diff 与最后一次测试结果；plan 模式仅暴露只读工具。
+
+**M5 已知限制**：不自动回滚 patch、不自动 git commit；unified diff 仅支持普通文本修改/新建（不支持删除/重命名/二进制）；
+`run_tests` 执行测试代码需审批/预批准（不是容器沙箱）；恢复后 `WorkspaceGuard` 重新基线，可能把之前已修改未提交的文件视为当前基线/脏（未持久化 workspace 基线）；仍无真实模型 smoke（无密钥）；不修改任务范围外文件依赖 write_roots 与补丁路径/敏感路径边界，非强隔离。
+
+### 4.5 M6 Skills 扩展（stretch，已批准最小范围）
+
+- 触发条件：M4 已关闭 + M5 交付后启动（用户要求全部开发计划）。
+- 范围：只做 Skills 动态加载与版本/信任边界；MCP/subagent/FastAPI 不纳入本次（后续按需求）。
 
 ## 5. 风险登记
 
@@ -1234,7 +1275,7 @@ $ uv run pytest -q               641 passed
 
 当前进度：**M1、M2、M3、M4 完成（2026-12-21）**，
 仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-739 个测试，规范 v0.5。
+761 个测试，规范 v0.6（M5 回写）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -1271,7 +1312,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 32. ~~M4-T6（Resume 与未知副作用）~~ → 已完成，证据见 §4.3。
 33. ~~M4-T7（可观测性：脱敏与 runs 查看器）~~ → 已完成，证据见 §4.3。
 34. ~~M4-T8（崩溃点故障注入、规范 v0.5、关闭 M4）~~ → 已完成，M4 关闭，证据见 §4.3。
-35. **下一步：M5 规划**（stretch：最小 coding agent 闭环——patch 工具、diff、测试反馈）。
+35. ~~M5-T1…T5（Coding Agent 闭环）~~ → 已完成，M5 关闭，证据见 §4.4。
+36. **下一步：M6 Skills（最小范围）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

@@ -10,10 +10,11 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Final, Self
+from typing import Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
@@ -43,6 +44,7 @@ _ENV_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     "RAR_CONTEXT_PROJECT_INSTRUCTIONS_MAX_BYTES": ("context", "project_instructions_max_bytes"),
     "RAR_PERSISTENCE_PATH": ("persistence", "path"),
     "RAR_PERSISTENCE_ENABLED": ("persistence", "enabled"),
+    "RAR_CODING_MODE": ("coding", "mode"),
 }
 _API_KEY_ENV: Final[str] = "RAR_PROVIDER_API_KEY"
 
@@ -131,6 +133,25 @@ class PersistenceSettings(BaseModel):
     path: str = Field(default=".runtime/state.db", min_length=1)
 
 
+class CodingSettings(BaseModel):
+    """Coding Agent 闭环配置（M5，ADR-0009）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["execute", "plan"] = "execute"
+    test_command: list[str] = Field(
+        default_factory=lambda: [sys.executable, "-m", "pytest", "-q"],
+        min_length=1,
+        description="run_tests 使用的测试命令参数数组（无 shell）",
+    )
+
+    @model_validator(mode="after")
+    def _command_not_empty(self) -> Self:
+        if any(not item for item in self.test_command):
+            raise ValueError("coding.test_command 不能包含空字符串")
+        return self
+
+
 class ToolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -163,6 +184,7 @@ class Settings(BaseModel):
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
+    coding: CodingSettings = Field(default_factory=CodingSettings)
 
     # ---- 加载 -------------------------------------------------------------
 
