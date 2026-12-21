@@ -5,6 +5,7 @@ from reliable_agent.infrastructure.persistence.database import (
     SqliteDatabase,
     apply_migrations,
 )
+from reliable_agent.infrastructure.persistence.guard import SqliteConversationGuard
 from reliable_agent.infrastructure.persistence.schema import (
     MIGRATIONS,
     SCHEMA_VERSION,
@@ -17,6 +18,7 @@ __all__ = [
     "MIGRATIONS",
     "SCHEMA_VERSION",
     "Migration",
+    "SqliteConversationGuard",
     "SqliteDatabase",
     "SqlitePersistence",
     "apply_migrations",

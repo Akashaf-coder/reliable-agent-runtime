@@ -943,7 +943,7 @@ $ uv run pytest -q               622 passed
 
 ### 4.3 M4 状态恢复与可观测性
 
-**状态：进行中（ADR-0008 定稿；T1–T3 完成，2026-12-17）**
+**状态：进行中（ADR-0008 定稿；T1–T4 完成，2026-12-21）**
 
 开工决定：ADR-0008《持久化、恢复与可观测性》已接受，固定 SQLite schema v1、迁移规则、
 Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未完成工具调用的恢复分类、
@@ -954,11 +954,42 @@ Persistence 协议 v0.5（holder 显式 fencing）、loop checkpoint 点、未�
 | M4-T1 | Persistence 类型与协议 v0.5 | `ClaimOutcome`/`ClaimResult`、持久化错误类型、`Persistence` 协议扩展（holder fencing、租约、approval、reclaim） | — | ✅ 2026-12-17 |
 | M4-T2 | SQLite schema 与迁移 | schema v1、`schema_migrations` 向前迁移、未知版本拒绝、WAL/foreign_keys/busy_timeout、备份说明 | T1 | ✅ 2026-12-17 |
 | M4-T3 | `SqlitePersistence` 核心 | `load` / `commit` 原子写状态+消息+事件、乐观版本冲突、事务内租约 fencing、`append_events` | T2 | ✅ 2026-12-17 |
-| M4-T4 | SQLite 租约 guard 与 claim 去重 | `SqliteConversationGuard`（TTL/续租/释放/死进程接管）、claim/complete/reclaim 状态机、审批记录存取 | T1、T3 | ⬜ 下一个 |
-| M4-T5 | Loop checkpoint 与 claim 接入 | 可选 `persistence`、事件缓冲、规范 §10.1 的 checkpoint 点、模型/工具 intent 与结果原子提交、claim/complete、`LeaseLostError` 停止 | T3、T4 | ⬜ |
+| M4-T4 | SQLite 租约 guard 与 claim 去重 | `SqliteConversationGuard`（TTL/续租/释放/死进程接管）、claim/complete/reclaim 状态机、审批记录存取 | T1、T3 | ✅ 2026-12-21 |
+| M4-T5 | Loop checkpoint 与 claim 接入 | 可选 `persistence`、事件缓冲、规范 §10.1 的 checkpoint 点、模型/工具 intent 与结果原子提交、claim/complete、`LeaseLostError` 停止 | T3、T4 | ⬜ 下一个 |
 | M4-T6 | Resume 与未知副作用 | `resume_conversation` / `rar resume`：未完成工具调用分类、只读工具重试、有副作用未知结果 → `UNKNOWN_OUTCOME` + `WAITING_APPROVAL` 且不重放 | T4、T5 | ⬜ |
 | M4-T7 | 可观测性 | 脱敏事件 sink/边界、`rar runs list` / `rar runs show`（`--json`）、`docs/security.md` 文件保护与迁移说明 | T3（可与 T6 并行） | ⬜ |
 | M4-T8 | 崩溃故障注入、规范 v0.5、关闭 M4 | ADR-0008 §7 崩溃点矩阵全覆盖、"未知副作用不重放"的故障注入测试、规范回写与退出条件对照 | 全部 | ⬜ |
+
+**M4-T4 已交付（2026-12-21）**
+
+| 文件 | 内容 |
+|---|---|
+| `infrastructure/persistence/guard.py` | `SqliteConversationGuard`：实现 `ConversationGuard`；acquire 写租约、后台心跳续租（默认 ttl/3）、release 取消心跳并只删自己的租约；`assert_held` 同步校验 |
+| `infrastructure/persistence/sqlite.py` | 追加 `claim_tool_call` / `complete_tool_call` / `reclaim_tool_call`、`record_approval` / `list_approvals`、同步 `assert_lease_held` |
+| 测试 | `tests/unit/test_sqlite_claim.py` 18 条 + `tests/unit/test_sqlite_guard.py` 10 条 |
+
+```text
+$ uv run pytest -q               692 passed
+```
+
+要点：
+
+- **claim/dedup**：新记录必须 `state=CLAIMED`；第二次 claim 返回既有 outcome/result，不插入新行、
+  不改 attempts。`complete` 按 `ToolResultStatus` 映射（success→SUCCEEDED，error/denied/timeout→FAILED，
+  cancelled→CANCELLED，unknown_outcome→UNKNOWN_OUTCOME）；相同结果重复完成幂等，结果不同
+  `PersistentStateError`；`reclaim` 只允许 CLAIMED/RUNNING，attempts += 1。
+- **租约 fencing 覆盖所有写入**：claim/complete/reclaim/record_approval 都在同一事务内先校验
+  holder+有效期；测试覆盖冒名 holder 与过期租约均拒写且不留痕迹。
+- **guard**：同一 holder 重复 acquire 幂等；未过期且旧进程活着的租约第二个 holder 抛
+  `ConversationBusyError`；进程死亡或 TTL 过期可接管（`pid_alive` 可注入）。
+- **心跳**：测试用注入时钟证明原 TTL 过后租约仍有效（心跳续租到新过期时间），release 后清零；
+  租约丢失时心跳安静退出。
+- **审批记录**：`Approval` 存入 approval 表；相同 approval_id 且内容一致幂等，内容不同报冲突；
+  `list_approvals(run_id)` 按 run 隔离、按 granted_at/approval_id 排序。
+- 测试中发现：guard 测试默认 `pid_alive` 把假 holder 的 pid 判为死亡（确实不存在）→ 会允许
+  接管；测试显式注入 `pid_alive=lambda pid: True` 来验证"活着时的 fail-closed"。
+
+尚未实现（T5 起）：loop checkpoint/事件缓冲/claim 接入、resume、查看器。
 
 **M4-T3 已交付（2026-12-17）**
 
@@ -1075,7 +1106,7 @@ $ uv run pytest -q               641 passed
 
 当前进度：**M1、M2、M3 完成；M4 规划完成（ADR-0008 定稿，2026-12-16，T1 待开始）**，
 仓库为 <https://github.com/Akashaf-coder/reliable-agent-runtime>（私有）。
-664 个测试，规范 v0.4（M4 完成后回写 v0.5）。
+692 个测试，规范 v0.4（M4 完成后回写 v0.5）。
 ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其中 M1 可用的部分。
 
 1. ~~确认 T1 前置选择（uv 或 venv）~~ → 已选 uv，见 §3.4。
@@ -1107,7 +1138,8 @@ ADR-0004（会话并发）已定稿，`InMemoryConversationGuard` 落地了其�
 27. ~~M4-T1（Persistence 类型与协议 v0.5）~~ → 已完成，证据见 §4.3。
 28. ~~M4-T2（SQLite schema 与迁移）~~ → 已完成，证据见 §4.3。
 29. ~~M4-T3（`SqlitePersistence` 核心）~~ → 已完成，证据见 §4.3。
-30. **下一步：M4-T4（SQLite 租约 guard 与 claim 去重）**。
+30. ~~M4-T4（SQLite 租约 guard 与 claim 去重）~~ → 已完成，证据见 §4.3。
+31. **下一步：M4-T5（Loop checkpoint 与 claim 接入）**。
 6. 原计划让 T4 提前实现 `heuristic-v1` token 估算（见 §4.2）；若 T4 只需要"粗预算校验"，可延到 M3，届时按实际决定。
 5. 每次工单收尾时更新本文档的状态列与"实际执行证据"。
 6. M1 全部完成后执行 T9，把三个 ADR 的决议回写进 `docs/engineering-spec.md`（v0.2）。

@@ -147,5 +147,5 @@ uv run pytest tests/failure_injection
   必须同时处理 `-wal` / `-shm`（WAL 模式下未 checkpoint 的数据在 `-wal` 中）。
 - 打开时如果数据库 `schema_migrations` 版本高于当前代码支持版本，抛 `SchemaVersionError`
   并拒绝加载，不要用更高版本的数据库驱动旧代码。
-- 已交付 schema/迁移执行器与 `SqlitePersistence` 核心（load/commit/append_events、租约底层读写与 fencing）；
-  tool claim/complete、loop checkpoint、resume、脱敏查看器在后续工单实现（ADR-0008 §4–§6）。
+- 已交付 schema/迁移执行器、`SqlitePersistence` 核心与 `SqliteConversationGuard`（含 claim/complete/reclaim、审批记录、心跳续租与 fencing）；
+  loop checkpoint、resume、脱敏查看器在后续工单实现（ADR-0008 §4–§6）。

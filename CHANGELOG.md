@@ -31,6 +31,7 @@
 - M4-T1：`Persistence` 协议 v0.5、`ClaimOutcome`/`ClaimResult`、持久化错误类型（`VersionConflict`/`SchemaVersionError`/`PersistentStateError`）。
 - M4-T2：SQLite schema v1（8 表 + 索引）、`schema_migrations` 向前迁移、`SchemaVersionError` 版本拒绝、WAL/foreign_keys/busy_timeout、迁移失败回滚。
 - M4-T3：`SqlitePersistence` 核心（原子 commit + 版本冲突 + 租约 fencing、load、append_events、租约底层读写）。
+- M4-T4：`SqliteConversationGuard`（TTL + 后台心跳续租 + fail-closed）、tool claim/complete/reclaim 状态机、审批记录存取（approval 表）。
 
 ### 计划中
 

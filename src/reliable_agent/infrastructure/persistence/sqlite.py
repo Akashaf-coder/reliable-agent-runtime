@@ -21,15 +21,27 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from reliable_agent.domain.errors import DomainValidationError, PersistenceError, VersionConflict
+from reliable_agent.domain.approval import Approval
+from reliable_agent.domain.context import ToolCallRecord
+from reliable_agent.domain.errors import (
+    DomainValidationError,
+    ErrorCode,
+    PersistenceError,
+    PersistentStateError,
+    ToolError,
+    VersionConflict,
+)
 from reliable_agent.domain.events import RuntimeEvent
 from reliable_agent.domain.messages import Message, Role
+from reliable_agent.domain.persistence import ClaimOutcome, ClaimResult
 from reliable_agent.domain.state import (
     ConversationBusyError,
     ConversationState,
     LeaseLostError,
     RunStatus,
+    ToolCallState,
 )
+from reliable_agent.domain.tools import ToolResult, ToolResultStatus
 from reliable_agent.infrastructure.persistence.database import SqliteDatabase
 
 _ROLE_VALUES = frozenset({"system", "user", "assistant", "tool"})
@@ -431,7 +443,249 @@ class SqlitePersistence:
         finally:
             connection.close()
 
+    # ---- tool claim / complete / reclaim（M4-T4，ADR-0008 §3）----------------
+
+    async def claim_tool_call(self, record: ToolCallRecord, *, holder: str) -> ClaimResult:
+        """唯一 claim：新记录为 CLAIMED；已有记录按状态返回既有 outcome/result。"""
+        if record.state is not ToolCallState.CLAIMED:
+            raise DomainValidationError("claim_tool_call 的新记录 state 必须是 CLAIMED")
+        return await asyncio.to_thread(self._claim_tool_call_sync, record, holder)
+
+    def _claim_tool_call_sync(self, record: ToolCallRecord, holder: str) -> ClaimResult:
+        connection = self._database.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            conversation_id = self._conversation_for_run(connection, record.run_id)
+            self._require_lease(connection, conversation_id, holder)
+            row = connection.execute(
+                "SELECT * FROM tool_call WHERE call_id = ?", (record.call_id,)
+            ).fetchone()
+            if row is not None:
+                existing = _record_from_row(row)
+                outcome = _claim_outcome_for(existing.state)
+                result = None
+                if outcome in (
+                    ClaimOutcome.ALREADY_SUCCEEDED,
+                    ClaimOutcome.ALREADY_FAILED,
+                    ClaimOutcome.UNKNOWN_OUTCOME,
+                ):
+                    result = _result_from_row(row)
+                connection.execute("COMMIT")
+                return ClaimResult(outcome=outcome, record=existing, result=result)
+
+            connection.execute(
+                "INSERT INTO tool_call (call_id, run_id, tool_name, args_digest, state, "
+                "attempts, created_at, updated_at, result_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                (
+                    record.call_id,
+                    record.run_id,
+                    record.tool_name,
+                    record.args_digest,
+                    ToolCallState.CLAIMED.value,
+                    record.attempts,
+                    record.created_at,
+                    record.updated_at,
+                ),
+            )
+            connection.execute("COMMIT")
+            return ClaimResult(outcome=ClaimOutcome.CLAIMED, record=record)
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    async def complete_tool_call(self, call_id: str, result: ToolResult, *, holder: str) -> None:
+        """把工具结果写入 claim；状态映射见 ADR-0008 §3。相同结果重复完成幂等。"""
+        if result.call_id != call_id:
+            raise DomainValidationError("result.call_id 与 call_id 不一致")
+        await asyncio.to_thread(self._complete_tool_call_sync, call_id, result, holder)
+
+    def _complete_tool_call_sync(self, call_id: str, result: ToolResult, holder: str) -> None:
+        connection = self._database.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM tool_call WHERE call_id = ?", (call_id,)
+            ).fetchone()
+            if row is None:
+                raise PersistentStateError(f"未知 tool_call: {call_id!r}")
+            conversation_id = self._conversation_for_run(connection, str(row["run_id"]))
+            self._require_lease(connection, conversation_id, holder)
+            existing_state = _tool_call_state(row["state"], call_id)
+            if existing_state in (ToolCallState.CLAIMED, ToolCallState.RUNNING):
+                new_state = _state_for_result(result.status)
+                connection.execute(
+                    "UPDATE tool_call SET state = ?, result_json = ?, updated_at = ? "
+                    "WHERE call_id = ?",
+                    (new_state.value, _result_to_json(result), _iso_now(), call_id),
+                )
+                connection.execute("COMMIT")
+                return
+            if existing_state in (
+                ToolCallState.SUCCEEDED,
+                ToolCallState.FAILED,
+                ToolCallState.CANCELLED,
+                ToolCallState.UNKNOWN_OUTCOME,
+            ):
+                if row["result_json"] is None:
+                    raise PersistentStateError(f"tool_call {call_id!r} 已完成但没有存储结果")
+                stored = _result_from_json(row["result_json"])
+                if _result_to_json(stored) != _result_to_json(result):
+                    raise PersistentStateError(f"tool_call {call_id!r} 已完成且结果不同，拒绝覆盖")
+                connection.execute("COMMIT")
+                return
+            raise PersistentStateError(
+                f"tool_call {call_id!r} 处于 {existing_state.value}，不能 complete"
+            )
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    async def reclaim_tool_call(self, call_id: str, *, holder: str) -> ToolCallRecord:
+        """只读工具崩溃恢复：CLAIMED/RUNNING → CLAIMED 且 attempts += 1。"""
+        return await asyncio.to_thread(self._reclaim_tool_call_sync, call_id, holder)
+
+    def _reclaim_tool_call_sync(self, call_id: str, holder: str) -> ToolCallRecord:
+        connection = self._database.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM tool_call WHERE call_id = ?", (call_id,)
+            ).fetchone()
+            if row is None:
+                raise PersistentStateError(f"未知 tool_call: {call_id!r}")
+            conversation_id = self._conversation_for_run(connection, str(row["run_id"]))
+            self._require_lease(connection, conversation_id, holder)
+            state = _tool_call_state(row["state"], call_id)
+            if state not in (ToolCallState.CLAIMED, ToolCallState.RUNNING):
+                raise PersistentStateError(
+                    f"tool_call {call_id!r} 处于 {state.value}，不能 reclaim 重试"
+                )
+            attempts = int(row["attempts"]) + 1
+            updated_at = _iso_now()
+            connection.execute(
+                "UPDATE tool_call SET state = ?, attempts = ?, updated_at = ?, result_json = NULL "
+                "WHERE call_id = ?",
+                (ToolCallState.CLAIMED.value, attempts, updated_at, call_id),
+            )
+            connection.execute("COMMIT")
+            return ToolCallRecord(
+                call_id=str(row["call_id"]),
+                run_id=str(row["run_id"]),
+                tool_name=str(row["tool_name"]),
+                args_digest=str(row["args_digest"]),
+                state=ToolCallState.CLAIMED,
+                created_at=str(row["created_at"]),
+                updated_at=updated_at,
+                attempts=attempts,
+            )
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    # ---- 审批记录（M4-T4）---------------------------------------------------
+
+    async def record_approval(self, approval: Approval, *, holder: str) -> None:
+        await asyncio.to_thread(self._record_approval_sync, approval, holder)
+
+    def _record_approval_sync(self, approval: Approval, holder: str) -> None:
+        connection = self._database.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            conversation_id = self._conversation_for_run(connection, approval.run_id)
+            self._require_lease(connection, conversation_id, holder)
+            row = connection.execute(
+                "SELECT * FROM approval WHERE approval_id = ?", (approval.approval_id,)
+            ).fetchone()
+            if row is not None:
+                stored = (
+                    str(row["run_id"]),
+                    str(row["tool_call_id"]),
+                    str(row["args_digest"]),
+                    str(row["scope"]),
+                    str(row["granted_at"]),
+                )
+                incoming = (
+                    approval.run_id,
+                    approval.tool_call_id,
+                    approval.args_digest,
+                    approval.scope,
+                    approval.granted_at,
+                )
+                if stored != incoming:
+                    raise PersistentStateError(
+                        f"approval_id {approval.approval_id!r} 已存在且内容不同"
+                    )
+                connection.execute("COMMIT")
+                return
+            connection.execute(
+                "INSERT INTO approval "
+                "(approval_id, run_id, tool_call_id, args_digest, scope, granted_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    approval.approval_id,
+                    approval.run_id,
+                    approval.tool_call_id,
+                    approval.args_digest,
+                    approval.scope,
+                    approval.granted_at,
+                ),
+            )
+            connection.execute("COMMIT")
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    async def list_approvals(self, run_id: str) -> Sequence[Approval]:
+        return await asyncio.to_thread(self._list_approvals_sync, run_id)
+
+    def _list_approvals_sync(self, run_id: str) -> tuple[Approval, ...]:
+        connection = self._database.connect()
+        try:
+            rows = connection.execute(
+                "SELECT * FROM approval WHERE run_id = ? ORDER BY granted_at, approval_id",
+                (run_id,),
+            ).fetchall()
+            return tuple(
+                Approval(
+                    approval_id=str(row["approval_id"]),
+                    run_id=str(row["run_id"]),
+                    tool_call_id=str(row["tool_call_id"]),
+                    args_digest=str(row["args_digest"]),
+                    scope=str(row["scope"]),
+                    granted_at=str(row["granted_at"]),
+                )
+                for row in rows
+            )
+        finally:
+            connection.close()
+
     # ---- 内部辅助 ----------------------------------------------------------
+
+    def assert_lease_held(self, conversation_id: str, holder: str) -> None:
+        """同步 fencing 检查（供 ConversationGuard.assert_held 用）。
+
+        这是单条短查询；应用层写入的最终 fencing 仍由 commit/claim 的事务内检查负责。
+        """
+        if not holder:
+            raise DomainValidationError("holder 不能为空")
+        connection = self._database.connect()
+        try:
+            self._require_lease(connection, conversation_id, holder)
+        finally:
+            connection.close()
 
     def _require_lease(
         self, connection: sqlite3.Connection, conversation_id: str, holder: str
@@ -442,6 +696,15 @@ class SqlitePersistence:
         ).fetchone()
         if row is None or str(row["holder"]) != holder or float(row["expires_at"]) <= self._now():
             raise LeaseLostError(conversation_id, holder)
+
+    @staticmethod
+    def _conversation_for_run(connection: sqlite3.Connection, run_id: str) -> str:
+        row = connection.execute(
+            "SELECT conversation_id FROM run_state WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if row is None:
+            raise PersistenceError(f"run_state {run_id!r} 不存在，无法定位会话租约")
+        return str(row["conversation_id"])
 
     def _holder_is_dead(self, holder: str) -> bool:
         pid = _holder_pid(holder)
@@ -484,3 +747,109 @@ def _json_object(raw: Any, label: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise PersistenceError(f"{label} 必须是 JSON object")
     return parsed
+
+
+def _tool_call_state(raw: object, call_id: str) -> ToolCallState:
+    try:
+        return ToolCallState(str(raw))
+    except ValueError as exc:
+        raise PersistenceError(f"tool_call {call_id!r} 的 state 非法: {raw!r}") from exc
+
+
+def _claim_outcome_for(state: ToolCallState) -> ClaimOutcome:
+    if state in (ToolCallState.CLAIMED, ToolCallState.RUNNING):
+        return ClaimOutcome.ALREADY_CLAIMED
+    if state is ToolCallState.SUCCEEDED:
+        return ClaimOutcome.ALREADY_SUCCEEDED
+    if state in (ToolCallState.FAILED, ToolCallState.CANCELLED):
+        return ClaimOutcome.ALREADY_FAILED
+    if state is ToolCallState.UNKNOWN_OUTCOME:
+        return ClaimOutcome.UNKNOWN_OUTCOME
+    raise PersistentStateError(f"tool_call 状态 {state.value} 不能 claim")
+
+
+def _state_for_result(status: ToolResultStatus) -> ToolCallState:
+    if status is ToolResultStatus.SUCCESS:
+        return ToolCallState.SUCCEEDED
+    if status in (
+        ToolResultStatus.ERROR,
+        ToolResultStatus.DENIED,
+        ToolResultStatus.TIMEOUT,
+    ):
+        return ToolCallState.FAILED
+    if status is ToolResultStatus.CANCELLED:
+        return ToolCallState.CANCELLED
+    return ToolCallState.UNKNOWN_OUTCOME
+
+
+def _record_from_row(row: sqlite3.Row) -> ToolCallRecord:
+    call_id = str(row["call_id"])
+    return ToolCallRecord(
+        call_id=call_id,
+        run_id=str(row["run_id"]),
+        tool_name=str(row["tool_name"]),
+        args_digest=str(row["args_digest"]),
+        state=_tool_call_state(row["state"], call_id),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+        attempts=int(row["attempts"]),
+    )
+
+
+def _result_from_row(row: sqlite3.Row) -> ToolResult:
+    raw = row["result_json"]
+    if raw is None:
+        raise PersistentStateError(f"tool_call {row['call_id']!r} 缺少既有结果（result_json 为空）")
+    return _result_from_json(raw)
+
+
+def _result_to_json(result: ToolResult) -> str:
+    error = None
+    if result.error is not None:
+        error = {
+            "code": result.error.code.value,
+            "message": result.error.message,
+            "retryable": result.error.retryable,
+            "details": dict(result.error.details),
+        }
+    return _json_dump(
+        {
+            "call_id": result.call_id,
+            "status": result.status.value,
+            "output": result.output,
+            "error": error,
+            "truncated": result.truncated,
+            "metadata": dict(result.metadata),
+        }
+    )
+
+
+def _result_from_json(raw: str) -> ToolResult:
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise PersistenceError("result_json 不是合法 JSON") from exc
+    if not isinstance(parsed, Mapping):
+        raise PersistenceError("result_json 必须是 JSON object")
+    try:
+        error = None
+        error_payload = parsed.get("error")
+        if error_payload is not None:
+            if not isinstance(error_payload, Mapping):
+                raise ValueError("error 必须是 object")
+            error = ToolError(
+                code=ErrorCode(str(error_payload["code"])),
+                message=str(error_payload["message"]),
+                retryable=bool(error_payload["retryable"]),
+                details=error_payload.get("details") or {},
+            )
+        return ToolResult(
+            call_id=str(parsed["call_id"]),
+            status=ToolResultStatus(str(parsed["status"])),
+            output=parsed.get("output"),
+            error=error,
+            truncated=bool(parsed.get("truncated", False)),
+            metadata=parsed.get("metadata") or {},
+        )
+    except (KeyError, TypeError, ValueError, DomainValidationError) as exc:
+        raise PersistenceError(f"result_json 损坏: {exc}") from exc
