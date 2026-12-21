@@ -488,7 +488,137 @@ tests/                       unit / contract / integration / e2e / failure_injec
 - **单机/单活跃 run**：会话租约基于本机 PID 判活，非分布式；同一 conversation 同时只允许一个活跃 run。
 - **依赖/版本**：`.python-version` 为 3.13，`pyproject.toml` 要求 Python ≥3.12；使用 `uv`。
 
-## 14. 里程碑证据索引
+## 14. 与 Hermes Agent、Claude Code 的设计对比
+
+> 说明：Hermes 指 Nous Research 开源的 **Hermes Agent**（`NousResearch/hermes-agent`，不是 Hermes 大模型本身）。
+> 以下外部产品的信息来自其官方公开文档（访问日期 2026-12-21）：Hermes 的 Architecture / Features / Memory / Skills，
+> 以及 Claude Code 的 How Claude Code works / Memory / Permissions。商业产品与开源项目迭代很快，细节以官方文档为准；
+> 本表中的“本项目”信息来自本仓库实现、测试与 ADR。
+
+### 14.1 Hermes Agent 的设计总结
+
+Hermes Agent 是一个**通用的、跨平台、带学习闭环的个人 Agent 产品**：
+
+- **平台无关的单一核心 + 多入口**：一个同步 `AIAgent` 核心（`run_agent.py` facade，循环在
+  `agent/conversation_loop.py` 等）服务 CLI、Gateway、ACP（编辑器）、Batch、API Server 和 Python library；
+  平台差异放在入口而不是 agent。每个 profile 有独立 `HERMES_HOME`、配置、记忆、会话与 gateway PID，
+  支持多 agent/多 profile 并发。
+- **大而全的工具与运行时**：中心工具 registry 自注册，官方文档称 70+ tools、约 28 toolsets；工具涵盖
+  terminal（本地、Docker、SSH、Daytona、Modal、Vercel Sandbox 等后端）、文件、Web、浏览器、视觉、
+  `execute_code`、MCP、delegation、cron 等；provider 解析支持 18+ 提供商、多种 API mode、fallback 与
+  credential pool。设计原则强调 prompt stability、可观察、可中断、松耦合（可选子系统通过 registry /
+  check_fn 接入，而不是硬依赖）。
+- **系统提示分层与缓存**：system prompt 分为 `stable → context → volatile` 层，Anthropic prompt caching
+  使用缓存断点；prompt 在会话中不随意变化，避免破坏 prefix cache。
+- **有边界的长期记忆 + 会话检索**：`MEMORY.md`（2200 字符）和 `USER.md`（1375 字符）由 agent 通过
+  `memory` 工具维护，作为冻结快照在会话开始时注入 system prompt；写入有容量错误而不是静默裁剪，
+  对注入/外泄模式做扫描。另用 SQLite + FTS5 对全部历史会话做 `session_search`，按需检索原文；
+  memory provider（Honcho/Mem0 等）作为插件扩展。
+- **Skills 与渐进披露**：Skills 是随取随用的知识文档，使用 `skills_list` → `skill_view(name)` →
+  `skill_view(name, path)` 的渐进披露（Level 0/1/2）控制 token；兼容 agentskills.io 标准，支持 slash
+  command、外部技能目录、`/learn` 让 agent 从资料中创建技能；可配置技能/记忆写审批与安全扫描。
+- **自动化与扩展面**：Subagent delegation（默认最多 10 个并发、独立上下文/工具集/terminal）、Cron 定时任务、
+  Hooks、Batch 轨迹生成、插件系统（general tools/hooks、memory providers、context engines）、
+  checkpoint 与 `/rollback`（在改文件前快照工作目录）、ACP 与 API Server、多消息平台网关。
+- **设计取向**：广度、平台覆盖、持续学习（记忆/Skills 自我改进）与用户个性化优先；核心同步、功能面大、
+  插件化强。安全方面有危险命令审批 gate、profile 隔离、终端后端隔离选项、记忆/技能写审批等。
+
+### 14.2 Claude Code 的设计总结
+
+Claude Code 是 Anthropic 的 **终端/IDE/桌面/Web/CI 多入口 coding agent harness**，围绕 Claude 模型构建：
+
+- **Agentic loop**：`gather context → take action → verify results` 循环；harness 提供工具、上下文管理与
+  执行环境；模型逐步决定读文件、编辑、运行命令/测试、搜索 Web、使用代码智能等。用户可随时打断、
+  排队消息、纠正方向。
+- **工具面**：内置工具分为文件操作、搜索、执行（shell、git、测试、启动服务）、Web、代码智能（需插件），
+  还有 subagents、AskUserQuestion 等编排工具；通过 Skills、MCP、Hooks、subagents、plugins 扩展。
+- **权限体系**：分层 permission modes（Manual / Accept edits / Plan / Auto·classifier / dontAsk /
+  bypassPermissions），规则形式 `Tool(specifier)` 支持 Bash 命令/路径/域名/参数匹配；求值顺序
+  **deny → ask → allow** 且首匹配生效；支持 managed settings 组织策略、workspace trust、受保护路径；
+  还提供 OS 级 Bash sandbox（与 permissions 配合，但文档强调不是完整安全边界）。
+- **上下文与记忆**：`CLAUDE.md`/`AGENTS.md` 分层加载（组织、用户、项目、本地），支持 `@path` imports、
+  `.claude/rules/`（可按路径 glob 懒加载）与子目录按需加载；Auto memory 在
+  `~/.claude/projects/<project>/memory/` 下由 Claude 写 `MEMORY.md`（索引，启动只加载前 200 行/25KB）
+  与 topic 文件（按需读取）；自动 compaction 将对话压缩为摘要，可用 `/compact` focus，`/context` 查看
+  占用。Skills 按需加载（启动只见描述）；Subagents 拥有独立 context window，结果以摘要回到主上下文；
+  MCP 工具定义默认延迟/按需搜索。
+- **会话、检查点与持久化**：会话保存为 `~/.claude/projects/` 下明文 JSONL；支持 `--continue` /
+  `--resume` 继续、`--fork-session` 分叉；对 Claude 编辑过的文件做 checkpoint，可 rewind 到之前状态
+  （只覆盖文件改动，不覆盖远程副作用）；会话彼此独立，上下文不会自动跨会话继承（靠 memory 延续）。
+- **设计取向**：深度 coding 工作流、交互式可控性、丰富的权限/扩展/沙箱/生态与企业级管理优先；
+  闭源商业产品形态（Claude 模型为主），功能成熟和 UX 复杂；很多策略以配置/hooks/插件为主。
+
+### 14.3 对比表
+
+| 维度 | 本项目 Reliable Agent Runtime | Hermes Agent（Nous Research） | Claude Code（Anthropic） |
+|---|---|---|---|
+| 定位 | 轻量、可审计、可恢复的 **Agent Runtime 教学/参考实现**；强调显式契约与小而透明 | 通用、跨平台、带持续学习闭环的**个人 AI Agent 产品**（开源） | 深度 coding 的**商业 agentic harness**；终端/IDE/桌面/Web/CI |
+| 核心架构 | 六边形分层，domain 仅标准库；Protocol 边界 + 应用服务装配；run/claim/event/context 全部显式状态机 | 单一同步 `AIAgent` 核心 + 多入口（CLI、Gateway、ACP、Batch、API）；prompt builder、provider resolver、tool registry；插件注册表 | Agentic loop + 大型内置工具/权限/上下文 harness；Skills、MCP、hooks、subagents、plugins 分层扩展 |
+| Provider | `ModelProvider` Protocol；FakeProvider + OpenAI-compatible httpx 适配器；可替换 | 18+ providers、5 种 API modes、fallback、credential pool、provider routing | Claude 模型为主（含云/remote 环境） |
+| 工具面 | 5 个：`read_file`、`search_text`、`run_command`、`apply_patch`、`run_tests`；均标 risk/side_effect | 70+ tools、约 28 toolsets：terminal 多后端、文件、web、浏览器、视觉、MCP、delegation、cron、代码执行 | 文件/搜索/执行/Web/代码智能内置工具；subagent、MCP、Skills、Hooks、plugins |
+| 权限/安全 | 固定 Policy 顺序 + 硬拒绝；审批 grant 绑定 run/call/args/scope；超时/无审批人 fail-closed；路径/敏感文件/命令白名单；租约 fencing；WorkspaceGuard + git 保护；无容器沙箱（接口+显式降级） | 危险命令审批 gate、profile 隔离、skills/memory 写审批选项、记忆注入扫描、terminal 多后端隔离选项、用户授权/配对 | 分层 permission modes（Manual/Accept edits/Plan/Auto classifier/dontAsk/bypass）；deny→ask→allow；managed settings/workspace trust；OS sandbox；checkpoint rewind |
+| 上下文管理 | 纯函数 `ContextEngine`：token 预算 + heuristic-v1 估计、artifact 裁剪、锚点保留、确定性结构化摘要、保守降级/degraded manifest、上下文事件可回放 | Prompt 分层 + caching；可插拔 ContextEngine；middle turns 有损摘要；prompt stability | CLAUDE.md/AGENTS 分层+imports+按路径 rules；自动 compaction/summary、`/compact` focus、`/context`；skills 按需、subagent 独立窗口、MCP 延迟 |
+| 跨会话记忆 | **没有长期记忆**；仅一次 run 的 facts / 摘要；workspace 指令来自 AGENTS.md 与 trusted Skills | `MEMORY.md`(2200 chars)/`USER.md`(1375 chars) 有界记忆，agent 自维护，冻结快照注入；SQLite FTS5 `session_search`；外部 memory provider 插件 | Auto memory（`MEMORY.md` 索引前 200 行/25KB + topic 文件），默认本地开启；CLAUDE.md 分层+imports；可编辑/可审计 |
+| Skills | 只读 markdown；`[skills] enabled=false` 且 `trusted` 显式列名才注入；每次 prepare 动态重载；全量注入 | 渐进披露（list→view→reference）；agentskills.io；agent 可创建/修改技能，技能市场/外部目录，写入审批/扫描 | Skills 按需加载（启动只见描述）；skills 可带 hooks/allowed-tools；与 plugins、commands 集成；支持目录/继承 |
+| 扩展机制 | 替换 Protocol（Provider/Tool/Policy/Context/Persistence/Store）；新增工具走 `DeclaredTool`；新增能力需 ADR；**无插件/MCP/subagent** | 插件（tools/hooks、memory provider、context engine）、MCP、subagent、cron、hooks、terminal/browser 后端、消息平台网关 | Skills、MCP、hooks、subagents、plugins、settings、managed policy、worktrees 等成熟生态 |
+| 持久化/恢复 | SQLite schema/迁移；`commit` 原子状态+消息+事件；租约 TTL + 心跳 + 事务内 fencing；tool claim/dedup、UNKNOWN_OUTCOME 人工停止；9 条崩溃点注入；resume 分类矩阵 | SQLite 会话存储 + FTS5，session lineage/compression；checkpoint 工作目录 + `/rollback`；文档侧重会话/记忆/工具运行时，未以此表比较 claim/fencing 细节 | 明文 JSONL 会话，`--resume`/`--fork-session`；文件 checkpoint 可 rewind；会话独立；远程副作用由权限/环境控制 |
+| 可观测性 | 结构化事件、脱敏（敏感 key/模式、截断）、只读 `RunViewer`、`rar runs list/show --json`、compaction manifest、真实 workspace diff/测试摘要 | 工具调用回调用用户可见；进度显示；trajectory（ShareGPT）用于训练/评估；文档大型项目结构（API server、日志、学习旅程） | 会话 JSONL、终端/IDE 渲染工具活动与 diff、hooks、checkpoints、权限日志/管理策略；产品级 UI |
+| 测试/验证 | 771 tests；unit/contract/integration/e2e/failure_injection；5 个离线 benchmark（QA、长上下文、3 类 coding）；默认禁网；本地可复现 | 官方架构文档提及大规模 pytest 套件（文档写约 70,000 tests / ~9,400 files）；丰富集成 | 商业产品内部测试/CI 不公开；公开文档/行为规范丰富 |
+| 成熟度/范围 | 小而透明；**非生产级平台**：无真实模型 smoke、无容器沙箱、无 MCP/subagent/记忆；适合学习和作为可靠性参考实现 | 成熟大型开源 Agent 产品：多平台网关、语音/浏览器/定时任务/记忆/技能生态，功能广、部署复杂 | 成熟商业 coding agent：代码智能、权限 UX、subagents、hooks、企业管控、多环境；依赖 Anthropic 生态 |
+
+### 14.4 关键异同与取舍
+
+**相同点（以及本项目有意借鉴的方向）**
+
+- 三者都把"模型只是决策者，工具/上下文/执行环境由 harness 控制"作为基础；本项目用 Protocol 将这一界限显式化。
+- Hermes 与 Claude Code 都有 Skills，且都很重视权限/审批与用户可控性；本项目把这两者做成最小可审计版本：
+  Skills 只读且有 trusted 边界，Policy 固定顺序、默认 fail-closed、授权绑定具体调用与参数摘要。
+- Claude Code 的 Plan 模式与本项目 M5 的 plan/execute 对应（都先探索、后修改）；Claude Code 的 checkpoints 与
+  WorkspaceGuard/diff、Hermes 的 checkpoint/rollback 都关心"改动可回退、可查看"，但本项目进一步把
+  crash-safe 的 tool claim/dedup/fencing 写进运行时契约。
+- Hermes 的 context 分层/动态 skills/记忆与 Claude Code 的分层指令/自动压缩说明：上下文不是无限预算，
+  需要显式工程。本项目选择纯函数、确定性、可测试的上下文引擎作为学习样本。
+
+**本项目相对两者的定位差异**
+
+- **更窄但更"可证明"**：工具只有 5 个、无 GUI/网关/浏览器/语音/记忆/多 provider fallback；换取的是清晰的
+  ADR、Protocol、状态机、事务/租约/恢复矩阵与可复现故障注入测试。适合理解"可靠 Agent Runtime 的最小充分集"，
+  不是要替代 Hermes 的通用助理或 Claude Code 的生产 coding 工作流。
+- **事务性与恢复语义是核心差异**：本项目把"哪些状态必须同一事务落盘、claim 何时发生、崩溃后哪类工具可重试、
+  哪些未知副作用必须停下"写成规范 + SQLite 实现 + 9 条崩溃注入；Hermes 文档更强调会话/记忆/工具与多入口；
+  Claude Code 更强调交互式权限、上下文/checkpoint 与扩展生态，二者都不以此项目的方式给出公开的
+  claim/lease/fencing 规范与离线基准。
+- **模型与执行环境**：Hermes 支持 18+ provider、多 terminal 后端与多平台网关；Claude Code 深度绑定 Claude
+  模型/多环境/企业策略；本项目只有 FakeProvider + 一个 OpenAI-compatible 适配器、无容器沙箱、无真实模型
+  端到端 smoke——这是刻意保留、必须在限制中声明的不足。
+- **记忆/自动化**：Hermes 与 Claude Code 都有自动记忆/技能生态/多入口扩展；本项目明确没有长期记忆、
+  subagent、MCP、cron、hooks、浏览器等，只在 `AGENTS.md`/trusted Skills 与一次运行的 facts/摘要范围内工作。
+- **安全取舍**：Hermes/Claude Code 提供更丰富的权限模式、sandbox、hooks/managed policy/多平台隔离；本项目用
+  "默认拒绝 + 审批绑定 + 路径边界 + 固定 Policy 顺序 + 持久化 fencing + Code WorkspaceGuard" 达到小而透明的
+  安全边界，但**无容器级隔离**，`run_command`/`run_tests` 执行仓库代码仍是同一信任边界。
+
+**选择建议**
+
+- 想学习/研究 "可靠 Agent Runtime 如何定契约、做上下文预算与压缩、把崩溃恢复/审批/claim 做对" → 本项目；
+- 想要一个跨聊天平台、带长期记忆/技能自学习/浏览器/语音/定时任务的通用个人 Agent → Hermes Agent；
+- 想在日常专业 coding 中要成熟权限 UX、subagents、hooks/MCP、checkpoints、企业策略与多环境 → Claude Code。
+  本项目在需要真实生产 coding 时更适合作为一个**可审计的参考实现或研究底座**，而不是直接替代它们。
+
+**可借鉴到本项目的后续方向（非本次范围）**：Hermes 的 context 分层/缓存与 Skills 渐进披露/记忆安全扫描、
+Claude Code 的 permission rules 细粒度规则与 sandbox/checkpoint UX；若未来要做，仍需先写 ADR、明确威胁模型，
+而不是直接把大而全产品照搬进当前最小实现。
+
+**公开文档来源（访问于 2026-12-21）**
+
+- Hermes Agent · Architecture：<https://hermesagent.com/docs/developer-guide/architecture>
+- Hermes Agent · Features Overview：<https://hermesagent.com/docs/user-guide/features/overview>
+- Hermes Agent · Persistent Memory：<https://hermesagent.com/docs/user-guide/features/memory>
+- Hermes Agent · Skills System：<https://hermesagent.com/docs/user-guide/features/skills>
+- Claude Code · How Claude Code works：<https://code.claude.com/docs/en/how-claude-code-works>
+- Claude Code · How Claude remembers your project：<https://code.claude.com/docs/en/memory>
+- Claude Code · Configure permissions：<https://code.claude.com/docs/en/permissions>
+
+## 15. 里程碑证据索引
 
 - 规范：[docs/engineering-spec.md](engineering-spec.md)（v0.7）
 - 计划与验收：[docs/plan.md](plan.md)（M1–M6 全部关闭；每工单实现摘要与证据）
